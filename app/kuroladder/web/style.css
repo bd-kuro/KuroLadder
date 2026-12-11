@@ -238,3 +238,7 @@ tr.me td { background: #8a5cf614; }
 .bc.ooo .st { color: var(--gold); }
 .bc .st { font-weight: 700; font-size: 13px; text-align: right; }
 .tiles.fill { grid-template-columns: repeat(auto-fill, minmax(170px, 220px)); }
+.rtag { display: inline-block; font-size: 11px; font-weight: 700; padding: 0 6px; border: 1px solid var(--line2); color: var(--mute); letter-spacing: .5px; }
+.rtag.r-NA { border-color: #3d5d8f; color: var(--diamond); }
+.rtag.r-EU { border-color: #4c3f78; color: var(--violet2); }
+.rtag.r-KR { border-color: var(--blood); color: var(--red2); }

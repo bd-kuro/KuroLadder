@@ -20,16 +20,16 @@ from . import replay as replay_mod
 from . import roster
 from . import winutil
 from .core import (GM_FLOOR, GM_SIZE, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
-                   season_name)
+                   season_name, REGIONS)
 from .game import Ladder, post_webhook
 from .sim import Sim
 
 SERVICE = os.environ.get("KL_ONLINE_URL") or "https://kuroladder.bd-enryu.workers.dev"
 MODE_FILE = "mode.json"
 BOT_COLS = ["id", "name", "clan", "country", "race", "mmr", "s_wins", "s_losses", "streak", "wins", "losses", "peak",
-            "season_peak", "style", "manner", "gg", "activity", "fav_map", "joined", "bg", "arc", "talk", "panic", "tilt"]
+            "season_peak", "style", "manner", "gg", "activity", "fav_map", "joined", "bg", "arc", "talk", "panic", "tilt", "region"]
 HUMAN_COLS = ["id", "name", "race", "country", "mmr", "s_wins", "s_losses", "streak", "wins", "losses", "peak",
-              "season_peak", "ranked", "last_seen", "placements_left"]
+              "season_peak", "ranked", "last_seen", "placements_left", "region"]
 
 
 def online_wanted() -> bool:
@@ -266,16 +266,25 @@ class OnlineLadder(Ladder):
                 p[k] = me[k]
         p["ranked"] = bool(me.get("ranked"))
         self.save_player(p)
+        mine = p.get("region")
+        if me.get("region") and mine in REGIONS and me["region"] != mine:
+            try:      # picked while on the private ladder: tell the shared ladder
+                self.net.call("/me", dict(region=mine))
+            except NetError:
+                pass
 
-    def onboard(self, name, league, race):
+    def onboard(self, name, league, race, region=None):
         with self.lock:
             p = self.player()
+            if region in REGIONS:
+                p["region"] = region
+                self.save_player(p)
             if not self.account().get("token"):
                 import re
                 name = re.sub(r"[^\w\- ]", "", str(name or "")).strip()[:16]
                 race = race if race in ("terran", "zerg", "protoss", "random") else "terran"
                 try:
-                    r = self.net.call("/register", dict(name=name, race=race, league=league))
+                    r = self.net.call("/register", dict(name=name, race=race, league=league, region=p.get("region") or "NA"))
                 except NetError as e:
                     raise ValueError(str(e))
                 me = r["me"]
@@ -292,15 +301,20 @@ class OnlineLadder(Ladder):
             self.save_player(p)
             return p
 
-    def update_profile(self, name=None, race=None):
-        """Names are fixed on the shared ladder (everyone can see them); the race can change."""
+    def update_profile(self, name=None, race=None, region=None):
+        """Names are fixed on the shared ladder (everyone can see them); race and region can change."""
         with self.lock:
             p = self.player()
+            change = {}
             if race in ("terran", "zerg", "protoss", "random") and race != p["race"]:
-                p["race"] = race
+                p["race"] = change["race"] = race
+            if region in REGIONS and region != p.get("region"):
+                p["region"] = change["region"] = region
+            if change:
                 self.save_player(p)
                 try:
-                    self.net.call("/me", dict(race=race))
+                    self.net.call("/me", dict(change, race=p["race"]))
+                    self.last_roster = 0
                 except NetError:
                     pass
             return p
@@ -422,7 +436,7 @@ class OnlineLadder(Ladder):
             retired = (not human) and int(who.get("state") or 0) != 0
             base = b or dict(id=pid, name=who["name"], clan=who.get("clan", ""), country=who.get("country", ""), race=who["race"],
                              mmr=who.get("mmr") or 0, s_wins=who["s_wins"], s_losses=who["s_losses"], streak=who["streak"],
-                             human=human, ranked=bool(who.get("ranked")))
+                             human=human, ranked=bool(who.get("ranked")), region=who.get("region"))
             ranked = self.sim.is_ranked(base) and not retired
             rank = self.sim.rank_of(base["mmr"]) if ranked else None
             out = self.row(base, rank)

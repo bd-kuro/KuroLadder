@@ -15,7 +15,7 @@ from . import discord as discord_mod
 from . import update as update_mod
 from . import learn as learn_mod
 from . import winutil
-from .core import LEAGUE_NAMES, MAP_NAMES, MAPS, VERSION, app_root, data_dir
+from .core import LEAGUE_NAMES, MAP_NAMES, REGION_NAMES, MAPS, VERSION, app_root, data_dir
 from .game import Ladder
 from .online import OnlineLadder, online_wanted, set_online_wanted
 from .roster import STYLE_NAMES
@@ -161,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "ladder":
             L.tick()
             return L.ladder_view(league=q.get("league", ""), q=q.get("q", ""), page=int(q.get("page", 0)),
-                                 around=q.get("around") == "1")
+                                 around=q.get("around") == "1", region=q.get("region", ""))
         if name == "profile":
             out = L.profile_view(int(q.get("id", 0)), page=int(q.get("page", 0)))
             if not out:
@@ -206,17 +206,17 @@ class Handler(BaseHTTPRequestHandler):
         if name == "browsers":
             return dict(installed=[n for n, _ in winutil.browser_paths("auto")])
         if name == "meta":
-            return dict(leagues=LEAGUE_NAMES, maps=[dict(key=m, name=MAP_NAMES[m]) for m in MAPS], styles=STYLE_NAMES,
+            return dict(regions=REGION_NAMES, leagues=LEAGUE_NAMES, maps=[dict(key=m, name=MAP_NAMES[m]) for m in MAPS], styles=STYLE_NAMES,
                         version=VERSION)
         raise ValueError("Unknown request.")
 
     def api_post(self, name, b):
         L = LADDER
         if name == "onboard":
-            L.onboard(b.get("name"), b.get("league"), b.get("race"))
+            L.onboard(b.get("name"), b.get("league"), b.get("race"), b.get("region"))
             return L.state()
         if name == "me":
-            L.update_profile(b.get("name"), b.get("race"))
+            L.update_profile(b.get("name"), b.get("race"), b.get("region"))
             return L.state()
         if name == "learn_pick":
             return L.learn_pick(b.get("matchup"), b.get("build"))

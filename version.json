@@ -1,7 +1,7 @@
 {
- "version": "1.3.0",
- "notes": "New Learn tab: build orders, answers, a league-by-league path and a climb guide for all three races, based on PiG's free Bronze to GM series and updated for patch 5.0.17.\nPick a build for a matchup and every game in that matchup gets graded on its score screen: which steps were on time, and when you hit your worker benchmark.\nAny score screen can also be graded against any build from the new Build check panel.\nPractice buttons set up unranked against the kind of opponent each answer is for (cheesers, all-ins, harassers and more).\nBuild orders on the score screen now show the supply the game itself showed when each building went down.",
+ "version": "1.3.1",
+ "notes": "One ladder, Korean scale: league lines now match Korea's server (Silver 2080, Gold 2600, Platinum 2960, Diamond 3400, Masters 4680). Your MMR doesn't change, but leagues are a bit harder to reach, so you may show a tier lower than before.\nRegions: pick the server you usually play on (Americas, Europe or Korea) in Settings. Everyone stays on the same ladder; the ladder can be filtered by region and every player shows their server.\nBots play on the server their hours fit.",
  "file": "update/KuroLadder_update.zip",
- "size": 397084,
- "sha256": "98a3108acad14c750f790404a062f39387eec8ce8bddcfb0f55ad3fc8a5901a1"
+ "size": 398503,
+ "sha256": "bb11ac0f81db824c1b187c5e3d026b05536a5dd33daf18da4ef47398b563c00f"
 }

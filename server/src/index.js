@@ -29,12 +29,18 @@ const STYLE_EDGE = {
   "macro|harass": -20, "timing|macro": 30, "timing|turtle": -20, "harass|turtle": 40, "harass|standard": 10,
   "standard|turtle": 15,
 };
+// One ladder for everyone; each player says which server they'd normally play on. Bots play on the
+// server their hours fit: the Americas, Europe, or Korea and the rest of Asia and Oceania.
+const REGIONS = ["NA", "EU", "KR"];
+const BOT_REGION = "CASE WHEN tz <= -3 THEN 'NA' WHEN tz <= 4 THEN 'EU' ELSE 'KR' END";
+const cleanRegion = (r) => (REGIONS.includes(String(r || "").toUpperCase()) ? String(r).toUpperCase() : null);
+
 const SIM_FIELDS = "id,name,race,style,gg,tilt,skill,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak,form," +
   "off_t,off_z,off_p,fav_map,bad_map,pot,learn,perf,last_opp,rec,last_played";
 const PUBLIC_BOT = "id,name,clan,country,race,style,manner,gg,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak," +
-  "last_played,joined,bg,arc,rec,state";
+  "last_played,joined,bg,arc,rec,state," + BOT_REGION + " AS region";
 const PUBLIC_PLAYER = "id,name,race,country,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak,best_streak," +
-  "placements_left,ranked,created,last_seen,status,rec";
+  "placements_left,ranked,created,last_seen,status,rec,region";
 
 // ------------------------------------------------------------------ small helpers
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -87,7 +93,7 @@ const SCHEMA = [
     losses INTEGER DEFAULT 0, s_wins INTEGER DEFAULT 0, s_losses INTEGER DEFAULT 0, streak INTEGER DEFAULT 0,
     best_streak INTEGER DEFAULT 0, placements_left INTEGER DEFAULT 5, ranked INTEGER DEFAULT 0, created REAL,
     last_seen REAL DEFAULT 0, status TEXT DEFAULT '{}', last_opps TEXT DEFAULT '[]', rec TEXT DEFAULT '{}',
-    banned INTEGER DEFAULT 0)`,
+    banned INTEGER DEFAULT 0, region TEXT DEFAULT 'NA')`,
   // a / b: bot id, or minus the player id for a human
   `CREATE TABLE IF NOT EXISTS games (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, a INTEGER, b INTEGER, winner INTEGER, map TEXT, dur INTEGER,
@@ -103,7 +109,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
   "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
 ];
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -141,6 +147,11 @@ function habits(id, pot, bg) {
 // Bring a database made by an older version of this service up to date. Safe to run twice.
 async function upgrade(env, from, now) {
   const stmts = SCHEMA.map((x) => env.DB.prepare(x));
+  if (from >= 1 && from < 4) {
+    const cols = await all(env, "SELECT name FROM pragma_table_info('players')");
+    if (!cols.some((c) => c.name === "region")) stmts.push(run(env, "ALTER TABLE players ADD COLUMN region TEXT DEFAULT 'NA'"));
+    stmts.push(run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"));
+  }
   if (from < 3) {
     // 500 more players (1500 in all) and a bigger bench of newcomers
     const cols = SEED2.cols;
@@ -167,7 +178,7 @@ async function upgrade(env, from, now) {
           FROM json_each(?1) AS j WHERE bots.id=json_extract(j.value,'$[0]')`, JSON.stringify(rows.map((r) => habits(r.id, r.pot, r.bg)))),
       run(env, "INSERT OR IGNORE INTO meta (key, value) SELECT 'pot_anchor', avg(pot) FROM bots WHERE state=0"),
       run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
-      setMeta(env, "schema", 3),
+      setMeta(env, "schema", SCHEMA_VERSION),
     ]);
   } else {
     await go(setMeta(env, "schema", SCHEMA_VERSION));
@@ -674,7 +685,7 @@ async function auth(env, req) {
 }
 const mine = (p) => ({ id: p.id, code: p.code, name: p.name, race: p.race, mmr: p.mmr, peak: p.peak, season_peak: p.season_peak,
   wins: p.wins, losses: p.losses, s_wins: p.s_wins, s_losses: p.s_losses, streak: p.streak, best_streak: p.best_streak,
-  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
+  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, region: p.region || "NA", rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
 
 async function register(env, body, now) {
   const name = cleanName(body.name);
@@ -688,8 +699,8 @@ async function register(env, body, now) {
   const mmr = LEAGUE_GUESS[body.league] ?? 2600;
   for (let i = 0; i < 4; i++) {
     try {
-      const r = await run(env, "INSERT INTO players (code, token, name, name_l, race, mmr, created, last_seen, placements_left) VALUES (?,?,?,?,?,?,?,?,?)",
-        friendCode(), await sha(token), name, name.toLowerCase(), race, mmr, now, now, PLACEMENTS).run();
+      const r = await run(env, "INSERT INTO players (code, token, name, name_l, race, mmr, created, last_seen, placements_left, region) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        friendCode(), await sha(token), name, name.toLowerCase(), race, mmr, now, now, PLACEMENTS, cleanRegion(body.region) || "NA").run();
       const p = await first(env, "SELECT * FROM players WHERE id=?", r.meta.last_row_id);
       return json({ token: `${p.id}.${token}`, me: mine(p) });
     } catch (e) {
@@ -707,7 +718,7 @@ async function ping(env, p, body, now) {
   if (status !== p.status || now - p.last_seen > 55) writes.push(run(env, "UPDATE players SET status=?1, last_seen=?2 WHERE id=?3", status, now, p.id));
   const reads = [
     run(env, "SELECT value FROM meta WHERE key='world'"),
-    run(env, `SELECT p.id, p.code, p.name, p.race, p.mmr, p.ranked, p.s_wins, p.s_losses, p.streak, p.status, p.last_seen
+    run(env, `SELECT p.id, p.code, p.name, p.race, p.mmr, p.ranked, p.s_wins, p.s_losses, p.streak, p.status, p.last_seen, p.region
         FROM friends f JOIN players p ON p.id=f.friend_id WHERE f.player_id=?1 AND p.banned=0`, p.id),
     run(env, "SELECT bot_id, created, info FROM holds WHERE player_id=?1", p.id),
   ];
@@ -824,12 +835,12 @@ async function ladder(env, now) {
     const at = Number(m.ladder.slice(6, m.ladder.indexOf(",")));
     if (now - at < 60) return json(m.ladder);
   }
-  const row = await first(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr),s_wins,s_losses,streak)) AS j FROM (
-      SELECT id, name, clan, country, race, mmr, s_wins, s_losses, streak FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}
-      UNION ALL SELECT -id, name, '', country, race, mmr, s_wins, s_losses, streak FROM players WHERE ranked=1 AND banned=0
+  const row = await first(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr),s_wins,s_losses,streak,region)) AS j FROM (
+      SELECT id, name, clan, country, race, mmr, s_wins, s_losses, streak, ${BOT_REGION} AS region FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}
+      UNION ALL SELECT -id, name, '', country, race, mmr, s_wins, s_losses, streak, region FROM players WHERE ranked=1 AND banned=0
       ORDER BY mmr DESC)`);
   const counts = await first(env, "SELECT (SELECT COUNT(*) FROM bots WHERE state=0) AS bots, (SELECT COUNT(*) FROM players WHERE banned=0) AS players");
-  // rows: [id (negative = human), name, clan, country, race, mmr, season wins, season losses, streak], best first
+  // rows: [id (negative = human), name, clan, country, race, mmr, season wins, season losses, streak, region], best first
   const body = `{"at":${Math.floor(now)},"total":${counts.bots + counts.players},"rows":${row.j}}`;
   await setMeta(env, "ladder", body).run();
   return json(body);
@@ -837,8 +848,8 @@ async function ladder(env, now) {
 
 // Everything an app needs to draw the ladder itself: every active bot and every human, one blob,
 // rebuilt at most once a minute. Bot rows:
-// [id,name,clan,country,race,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt]
-// Human rows: [id (negative),name,race,country,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,ranked,last_seen,placements_left]
+// [id,name,clan,country,race,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt,region]
+// Human rows: [id (negative),name,race,country,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,ranked,last_seen,placements_left,region]
 async function roster(env, now) {
   const m = await getMeta(env, ["roster"], now).catch(() => ({}));
   if (m.roster) {
@@ -847,9 +858,9 @@ async function roster(env, now) {
   }
   const [bots, humans] = await batch(env, [
     run(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
-        round(season_peak),style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt)) AS j FROM bots WHERE state=0`),
+        round(season_peak),style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt,${BOT_REGION})) AS j FROM bots WHERE state=0`),
     run(env, `SELECT json_group_array(json_array(-id,name,race,country,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
-        round(season_peak),ranked,last_seen,placements_left)) AS j FROM players WHERE banned=0`),
+        round(season_peak),ranked,last_seen,placements_left,region)) AS j FROM players WHERE banned=0`),
   ]);
   const body = `{"at":${Math.floor(now)},"bots":${bots.results[0].j},"humans":${humans.results[0].j}}`;
   await setMeta(env, "roster", body).run();
@@ -932,8 +943,10 @@ export default {
       if (path === "/trophy") return await trophy(env, p, body, now);
       if (path === "/me") {
         const race = ["terran", "zerg", "protoss", "random"].includes(body.race) ? body.race : p.race;
-        await run(env, "UPDATE players SET race=? WHERE id=?", race, p.id).run();
-        return json({ me: mine({ ...p, race }) });
+        const region = cleanRegion(body.region) || p.region || "NA";
+        await run(env, "UPDATE players SET race=?, region=? WHERE id=?", race, region, p.id).run();
+        if (region !== p.region) await run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')").run();
+        return json({ me: mine({ ...p, race, region }) });
       }
       return fail(404, "Not found.");
     } catch (e) {

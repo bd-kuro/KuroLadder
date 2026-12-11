@@ -9,22 +9,36 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
-# Lines match the MMR bins the bots were tuned against.
+# The lines are the Korean server's (Blizzard's 1v1 league MMR ranges, 2022 season 3, the last
+# season the numbers were published for every region). Korea's lines sit 200-450 MMR above the
+# Americas' and Europe's, so a league here is a little harder to reach than at home. MMR itself
+# still means the same thing: the bots were tuned on NA/EU players, and "3000" plays like 3000.
 LEAGUES = [
-    ("bronze", "Bronze", 0, 1700),
-    ("silver", "Silver", 1700, 2300),
-    ("gold", "Gold", 2300, 2800),
-    ("platinum", "Platinum", 2800, 3300),
-    ("diamond", "Diamond", 3300, 4400),
-    ("masters", "Masters", 4400, 99999),
+    ("bronze", "Bronze", 0, 2080),
+    ("silver", "Silver", 2080, 2600),
+    ("gold", "Gold", 2600, 2960),
+    ("platinum", "Platinum", 2960, 3400),
+    ("diamond", "Diamond", 3400, 4680),
+    ("masters", "Masters", 4680, 99999),
 ]
+BRONZE_FLOOR = 1323     # Bronze 3 starts here; everything below is Bronze 3 too
 GM_SIZE = 50          # Grandmaster = the top 50 MMRs on the ladder (must be Masters MMR)
-GM_FLOOR = 5000          # nobody is Grandmaster below this, however empty the top is
-MASTERS_TIER_TOP = 5400     # for splitting Masters into 3 tiers
+GM_FLOOR = 5300          # nobody is Grandmaster below this, however empty the top is
+MASTERS_TIER_TOP = 5437     # for splitting Masters into 3 tiers (Korea's Masters 1 top)
+REGIONS = ["NA", "EU", "KR"]
+REGION_NAMES = {"NA": "Americas", "EU": "Europe", "KR": "Korea"}
+
+
+def region_of_tz(tz) -> str:
+    """Which server a bot plays on, from the hours it keeps."""
+    tz = int(tz or 0)
+    return "NA" if tz <= -3 else "EU" if tz <= 4 else "KR"
+
+
 LEAGUE_ORDER = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"]
 LEAGUE_NAMES = {k: n for k, n, _, _ in LEAGUES}
 LEAGUE_NAMES["grandmaster"] = "Grandmaster"
@@ -89,7 +103,7 @@ def league_of(mmr: float, gm: bool = False):
             top = hi if key != "masters" else MASTERS_TIER_TOP
             span = (top - lo) / 3.0
             if key == "bronze":
-                lo, span = 1100, (1700 - 1100) / 3.0
+                lo, span = BRONZE_FLOOR, (hi - BRONZE_FLOOR) / 3.0
             pos = (mmr - lo) / span
             tier = 3 if pos < 1 else (2 if pos < 2 else 1)
             return key, tier

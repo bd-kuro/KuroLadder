@@ -7,7 +7,9 @@ const S = { state: null, route: "", race: null, mode: "ranked", ladder: { league
 const LEAGUES = ["grandmaster", "masters", "diamond", "platinum", "gold", "silver", "bronze"];
 const LNAME = { grandmaster: "Grandmaster", masters: "Masters", diamond: "Diamond", platinum: "Platinum", gold: "Gold", silver: "Silver", bronze: "Bronze", unranked: "Unranked" };
 const LCOLOR = { bronze: "#c07f52", silver: "#b3bdca", gold: "#e6b84a", platinum: "#68d5cd", diamond: "#6ea8ff", masters: "#c98bff", grandmaster: "#ff4264", unranked: "#6c637b" };
-const LINES = [[1700, "Silver"], [2300, "Gold"], [2800, "Platinum"], [3300, "Diamond"], [4400, "Masters"]];
+const RNAME = { NA: "Americas", EU: "Europe", KR: "Korea" };
+const regionTag = (r) => (r ? `<span class="rtag r-${esc(r)}" title="${esc(RNAME[r] || r)}">${esc(r)}</span>` : "");
+const LINES = [[2080, "Silver"], [2600, "Gold"], [2960, "Platinum"], [3400, "Diamond"], [4680, "Masters"]];
 
 async function api(name, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -277,24 +279,26 @@ async function tickFlow() {
 /* ---------------------------------------------------------------- ladder */
 async function pageLadder() {
   const L = S.ladder;
-  const d = await api(`ladder?league=${encodeURIComponent(L.league)}&q=${encodeURIComponent(L.q)}&page=${L.page}${L.around ? "&around=1" : ""}`);
+  L.region = L.region || "";
+  const d = await api(`ladder?league=${encodeURIComponent(L.league)}&q=${encodeURIComponent(L.q)}&page=${L.page}&region=${L.region}${L.around ? "&around=1" : ""}`);
   L.around = false; L.page = d.page;
   const tabs = [["", "Everyone", d.size]].concat(LEAGUES.map((k) => [k, LNAME[k], d.counts[k] || 0])).concat([["unranked", "Unranked", d.counts.unranked || 0]])
     .map(([k, n, c]) => `<button class="${L.league === k ? "on" : ""}" data-l="${k}">${n}<small>${c}</small></button>`).join("");
   const rows = d.rows.map((r) => `<tr class="click ${r.is_player ? "me" : ""}" onclick="go('profile/${r.id}')">
       <td class="num">${r.rank || "–"}</td><td><span class="on-dot ${r.in_game ? "game" : r.online ? "on" : ""}" title="${r.in_game ? "In a game" : r.online ? "Online" : "Offline"}"></span>${pname(r)}${r.is_player ? ' <span class="badge red">you</span>' : tagHuman(r)}</td>
-      <td>${raceChip(r.race)}</td><td>${r.ranked ? leagueText(r) : `<span class="lg-unranked">Placements ${r.placements}/5</span>`}</td>
+      <td>${regionTag(r.region)}</td><td>${raceChip(r.race)}</td><td>${r.ranked ? leagueText(r) : `<span class="lg-unranked">Placements ${r.placements}/5</span>`}</td>
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
   const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players with at least ${d.gm_cut} MMR, and nobody has climbed that far this season.</div>` : "";
-  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Rank is MMR: cross a line and your league changes at once.</p>
+  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Rank is MMR: cross a line and your league changes at once. One ladder for every region, with league lines set at Korea's.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
-    <div class="row gap6"><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
-    <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">Season</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
+    <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
+    <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">Season</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
     <div class="pager"><button class="btn" id="prev" ${d.page <= 0 ? "disabled" : ""}>Previous</button><span class="muted num">Page ${d.page + 1} of ${pages}</span><button class="btn" id="next" ${d.page >= pages - 1 ? "disabled" : ""}>Next</button></div>`;
   $("#tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) { L.league = b.dataset.l; L.page = 0; pageLadder(); } };
   $("#q").onchange = (e) => { L.q = e.target.value.trim(); L.page = 0; pageLadder(); };
+  $("#regs").onclick = (e) => { const b = e.target.closest("button"); if (b) { L.region = b.dataset.r; L.page = 0; pageLadder(); } };
   $("#prev").onclick = () => { L.page--; pageLadder(); }; $("#next").onclick = () => { L.page++; pageLadder(); };
   $("#findme").onclick = () => { L.league = S.state.player.ranked ? "" : "unranked"; L.q = ""; L.around = true; pageLadder(); };
 }
@@ -433,7 +437,7 @@ async function pageProfile(id, page) {
       ${p.h2h_wins + p.h2h_losses ? `<h3 class="mt">You against them: ${p.h2h_wins}–${p.h2h_losses}</h3>${p.h2h.slice(0, 6).map((m) => `<div class="row spread small"><span class="link" onclick="go('match/${m.id}')">${m.outcome === "win" ? '<b class="win">WIN</b>' : m.outcome === "loss" ? '<b class="loss">LOSS</b>' : esc(m.outcome)} on ${esc(m.map_name)}</span><span class="dim">${ago(m.ts)}</span></div>`).join("")}` : ""}
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${emblem(p.league, p.tier, 96)}
-      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1><div class="row gap6 wrap">${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
+      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1><div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
       <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${Object.keys(p.trophies || {}).length ? `<div class="row gap6 wrap mt8">${troBadges(p.trophies)}</div>` : ""}</div></div>
     <div class="tiles mb"><div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this season</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">season win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
@@ -544,6 +548,7 @@ async function pageSettings() {
     <div class="grid g2e"><div class="panel"><h2>You</h2>
         <label class="field">Name shown in games<input type="text" id="name" maxlength="16" value="${esc(p.name)}" ${st.shared.on ? 'disabled title="Names are fixed on the shared ladder"' : ""}></label>
         <label class="field">Default race<select id="race">${["terran", "zerg", "protoss", "random"].map((r) => `<option value="${r}" ${p.race === r ? "selected" : ""}>${cap(r)}</option>`).join("")}</select></label>
+        <label class="field">Your server<select id="region">${Object.entries(RNAME).map(([k, n]) => `<option value="${k}" ${(p.region || "NA") === k ? "selected" : ""}>${n} (${k})</option>`).join("")}</select></label>
         <button class="btn red" id="save">Save</button>
         <h2 class="mt" style="margin-top:26px">Map pool</h2>
         <p class="small muted">${S.maps.filter((m) => m.on).length} of ${S.maps.length} maps on. Untick the ones you never want. Drop more .SC2Map files into the app's maps folder to add them.</p>
@@ -575,7 +580,7 @@ async function pageSettings() {
       <div class="row mt wrap"><button class="btn red" id="testgame">Run a 45-second test game</button><span class="small muted">Checks that both game windows start, yours opens in the display mode and gamma you picked, and your hotkeys and sound are right. Nothing is recorded.</span></div>
       <div class="row mt wrap"><button class="btn" data-open="replays">Replays folder</button><button class="btn" data-open="logs">Logs folder</button><button class="btn" data-open="data">Save data folder</button></div></div>`;
   $("#page").onchange = async (e) => { const k = e.target && e.target.dataset ? e.target.dataset.k : null; if (k) { await api("settings", { [k]: e.target.checked }); S.state = null; } };
-  $("#save").onclick = async () => { await api("me", { name: $("#name").value, race: $("#race").value }); S.race = $("#race").value; S.state = null; toast("Saved."); pageSettings(); };
+  $("#save").onclick = async () => { await api("me", { name: $("#name").value, race: $("#race").value, region: $("#region").value }); S.race = $("#race").value; S.state = null; toast("Saved."); pageSettings(); };
   $("#mappool").onchange = async () => { const off = [...document.querySelectorAll("#mappool input")].filter((i) => !i.checked && !i.disabled).map((i) => i.dataset.map);
     if (off.length >= S.maps.length) { toast("Keep at least one map on."); S.maps = null; return pageSettings(); }
     await api("settings", { maps_off: off.join(","), veto_map: "" }); S.maps = null; S.state = null; await refreshState(); };
@@ -606,7 +611,7 @@ async function pageSettings() {
 }
 function showOnboarding() {
   if ($("#modal").classList.contains("show")) return;
-  let race = "terran", league = "platinum";
+  let race = "terran", league = "platinum", region = (S.state && S.state.player.region) || "NA";
   const draw = () => {
     const shared = S.state && S.state.shared && S.state.shared.on;
     const typed = $("#oname") ? $("#oname").value : (shared && S.state.player.name !== "Player" ? S.state.player.name : "");
@@ -618,12 +623,14 @@ function showOnboarding() {
     $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
       <label class="field">Roughly what league are you?<div class="seg" id="oleague" style="flex-wrap:wrap">${[["bronze", "Bronze"], ["silver", "Silver"], ["gold", "Gold"], ["platinum", "Platinum"], ["diamond", "Diamond"], ["masters", "Masters+"], ["unsure", "No idea"]].map(([k, n]) => `<button class="${league === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
-      <p class="small muted">This only decides who your five placement games are against. After that your rank is whatever your results say.</p>
+      <p class="small muted">Answer with your league on your usual server. It only decides who your five placement games are against; after that your rank is whatever your results say. KuroLadder's league lines are Korea's, so you may place a tier lower than at home.</p>
+      <label class="field">Which server do you usually play on?<div class="seg" id="oregion">${Object.entries(RNAME).map(([k, n]) => `<button class="${region === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
     if ($("#oback")) $("#oback").onclick = async () => { try { await api("mode", { online: false }); } catch (e) { toast(e.message); } location.reload(); };
     $("#orace").onclick = (e) => { if (e.target.dataset.v) { race = e.target.dataset.v; draw(); } };
     $("#oleague").onclick = (e) => { if (e.target.dataset.v) { league = e.target.dataset.v; draw(); } };
-    $("#ogo").onclick = async () => { try { S.state = await api("onboard", { name: $("#oname").value || "Player", race, league }); S.race = race; $("#modal").classList.remove("show"); render(); } catch (e) { toast(e.message); } };
+    $("#oregion").onclick = (e) => { if (e.target.dataset.v) { region = e.target.dataset.v; draw(); } };
+    $("#ogo").onclick = async () => { try { S.state = await api("onboard", { name: $("#oname").value || "Player", race, league, region }); S.race = race; $("#modal").classList.remove("show"); render(); } catch (e) { toast(e.message); } };
   };
   $("#modal").classList.add("show"); draw();
 }
@@ -715,7 +722,7 @@ async function pageLearn(arg) {
     const refT = `<table><thead><tr><th></th><th class="r">Workers at 6:00</th><th class="r">Supply at 8:00</th><th class="r">Unspent at 6:00</th></tr></thead><tbody>
       <tr class="me"><td><b>You</b> <span class="muted small">(your last ${mine.games || 0} games, any race)</span></td><td class="r num"><b>${n(mine.wrk6)}</b></td><td class="r num"><b>${n(mine.sup8)}</b></td><td class="r num"><b>${n(mine.unspent)}</b><span class="dim small"> avg</span></td></tr>
       ${ref.map((r) => `<tr><td><span class="lg-${r.league}">${esc(r.label)}</span>${r.same_race ? "" : ` <span class="dim small">all races</span>`}</td><td class="r num">${n(r.wrk6)}</td><td class="r num">${n(r.sup8)}</td><td class="r num">${n(r.unsp6)}</td></tr>`).join("")}</tbody></table>`;
-    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
+    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's leagues use Korea's lines, which sit a little higher, so you may be one tier lower here than the table suggests. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
       + C.climb.map((c) => { const here = c.league === myLeague || (myLeague === "grandmaster" && c.league === "masters");
         return `<div class="panel mb ${here ? "red" : ""}"><div class="row spread"><h2 style="margin:0"><span class="lg-${c.league}">${LNAME[c.league]}</span> <span class="dim">to</span> <span class="lg-${c.to}">${LNAME[c.to]}</span></h2>${here ? `<span class="badge red">You are here</span>` : ""}</div>
         <p class="muted mt8">${inlineMd(c.why)}</p>${md(c.fix.map((f) => "- " + f).join("\n"))}

@@ -12,7 +12,7 @@ import time
 from . import events as ev
 from . import replay as replay_mod
 from . import learn, roster, winutil
-from .core import (GM_FLOOR, GM_SIZE, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
+from .core import (BRONZE_FLOOR, GM_FLOOR, GM_SIZE, MASTERS_TIER_TOP, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name)
 from .sim import Sim
@@ -50,6 +50,8 @@ CHECKPOINTS = [240, 360, 480, 600, 720, 900, 1200]
 
 
 def ref_bin(mmr):
+    """Which real-player table an MMR plays like. These are NA/EU leagues: the bots were tuned on them,
+    so they stay put even though KuroLadder's own league lines are Korea's."""
     for top, name in ((2300, "BS"), (2800, "Gold"), (3300, "Plat"), (3900, "LowDia"), (4500, "HiDia"), (5300, "Masters")):
         if mmr < top:
             return name
@@ -152,9 +154,11 @@ class Ladder:
         self.store.set("settings", s)
         return self.settings()
 
-    def onboard(self, name, league, race):
+    def onboard(self, name, league, race, region=None):
         with self.lock:
             p = self.player()
+            if region in REGIONS:
+                p["region"] = region
             name = re.sub(r"[^\w\- ]", "", str(name or "")).strip()[:16] or "Player"
             p["name"] = name
             p["race"] = race if race in ("terran", "zerg", "protoss", "random") else "terran"
@@ -165,9 +169,11 @@ class Ladder:
             self.save_player(p)
             return p
 
-    def update_profile(self, name=None, race=None):
+    def update_profile(self, name=None, race=None, region=None):
         with self.lock:
             p = self.player()
+            if region in REGIONS:
+                p["region"] = region
             if name is not None:
                 name = re.sub(r"[^\w\- ]", "", str(name)).strip()[:16]
                 if name:
@@ -181,11 +187,13 @@ class Ladder:
         """The player as a ladder row."""
         p = p or self.player()
         return dict(id=0, name=p["name"], clan="", race=p["race"], mmr=p["mmr"], ranked=p.get("ranked", False),
-                    s_wins=p["s_wins"], s_losses=p["s_losses"], streak=p["streak"], is_player=True, country="")
+                    s_wins=p["s_wins"], s_losses=p["s_losses"], streak=p["streak"], is_player=True, country="",
+                    region=p.get("region") if p.get("region") in REGIONS else "NA")
 
     def player_view(self):
         p = self.player()
         out = dict(name=p["name"], race=p["race"], onboarded=p.get("onboarded", False), ranked=p.get("ranked", False),
+                   region=p.get("region") if p.get("region") in REGIONS else "NA",
                    placements_left=p.get("placements_left", 0), placements_total=PLACEMENTS,
                    wins=p["wins"], losses=p["losses"], s_wins=p["s_wins"], s_losses=p["s_losses"],
                    streak=p["streak"], best_streak=p.get("best_streak", 0), trophies=p.get("trophies", {}))
@@ -210,10 +218,11 @@ class Ladder:
         for k, _, lo, hi in LEAGUES:
             if k == key:
                 if k == "masters":
-                    lo3 = 4400 + (3 - tier) * (1000 / 3.0)
-                    return lo3, (lo3 + 1000 / 3.0) if tier > 1 else max(cut, lo3 + 1000 / 3.0)
+                    step = (MASTERS_TIER_TOP - lo) / 3.0
+                    lo3 = lo + (3 - tier) * step
+                    return lo3, (lo3 + step) if tier > 1 else max(cut, lo3 + step)
                 if k == "bronze":
-                    lo = 1100
+                    lo = BRONZE_FLOOR
                 span = (hi - lo) / 3.0
                 return lo + (3 - tier) * span, lo + (4 - tier) * span
         return 0, None
@@ -283,9 +292,17 @@ class Ladder:
                     race=b["race"], mmr=round(b["mmr"]) if ranked else None, league=key, tier=tier, ranked=ranked,
                     placements=min(games, PLACEMENTS), wins=b["s_wins"], losses=b["s_losses"], streak=b["streak"],
                     online=(b["id"] in self.sim.sessions) if b["id"] else True, in_game=bool(live),
-                    is_player=bool(b.get("is_player")), human=bool(b.get("human")), friend=bool(b.get("friend")))
+                    is_player=bool(b.get("is_player")), human=bool(b.get("human")), friend=bool(b.get("friend")),
+                    region=self.region_of(b))
 
-    def ladder_view(self, league="", q="", page=0, per=50, around=False):
+    @staticmethod
+    def region_of(b):
+        r = b.get("region")
+        if r in REGIONS:
+            return r
+        return region_of_tz(b["tz"]) if b.get("tz") is not None and not b.get("is_player") else "NA"
+
+    def ladder_view(self, league="", q="", page=0, per=50, around=False, region=""):
         with self.lock:
             p = self.player()
             rows = self.sim.standings(self.player_entry(p))
@@ -305,10 +322,13 @@ class Ladder:
                 view = ranked
                 if league:
                     view = [r for r in view if r["league"] == league]
+            if region in REGIONS:
+                view = [r for r in view if r["region"] == region]
             if q:
                 ql = q.lower()
                 pool = view if league else ranked + [self.row(b) for b in unranked]
-                view = [r for r in pool if ql in r["name"].lower() or ql == (r["clan"] or "").lower()]
+                view = [r for r in pool if (ql in r["name"].lower() or ql == (r["clan"] or "").lower())
+                        and (region not in REGIONS or r["region"] == region)]
             total = len(view)
             if around:
                 idx = next((i for i, r in enumerate(view) if r["is_player"]), None)
@@ -403,6 +423,7 @@ class Ladder:
         p = self.player()
         pv = self.player_view()
         out = dict(id=0, is_player=True, name=p["name"], clan="", country="", race=p["race"], ranked=pv.get("ranked", False),
+                   region=pv.get("region", "NA"),
                    rank=pv.get("rank"), mmr=pv.get("mmr"), league=pv.get("league", "unranked"), tier=pv.get("tier", 0),
                    league_name=pv.get("league_name", "Unranked"), placements=PLACEMENTS - p.get("placements_left", PLACEMENTS),
                    wins=p["s_wins"], losses=p["s_losses"], streak=p["streak"], online=True, in_game=False,
@@ -1094,7 +1115,7 @@ class Ladder:
         rb = ref_bin(p["mmr"])
         ref_key = f"{rb}_{str(me['race'])[0].upper()}"
         ref_tab = self.reference.get(ref_key) or self.reference.get(rb) or {}
-        ref = dict(label=f"real {REF_LABEL[rb]} {me['race'].capitalize()} players" if ref_key in self.reference else f"real {REF_LABEL[rb]} players",
+        ref = dict(label=f"real NA/EU {REF_LABEL[rb]} {me['race'].capitalize()} players" if ref_key in self.reference else f"real NA/EU {REF_LABEL[rb]} players",
                    rows={str(t): ref_tab.get(str(t // 60)) for t in CHECKPOINTS if ref_tab.get(str(t // 60))})
         w6 = self.at(me["samples"], 360)
         s8 = self.at(me["samples"], 480)
