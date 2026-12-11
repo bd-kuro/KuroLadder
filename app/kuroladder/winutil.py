@@ -170,10 +170,12 @@ def open_app_window(url: str, profile_dir: str, size=(1360, 860), prefer="auto")
 APP_ID = "Kuro.KuroLadder"
 
 
-def brand_window(pid: int, root: str, title: str = "KuroLadder"):
+def brand_window(pid, root: str, title: str = "KuroLadder"):
     """Tell Windows that the app window (drawn by a browser) is KuroLadder, not the browser:
     its own taskbar identity, its own icon, and what to run when a pin of it is clicked.
-    After this, pinning the running window gives a proper KuroLadder pin. Returns a status string."""
+    After this, pinning the running window gives a proper KuroLadder pin. Returns a status string.
+    pid is the browser process that drew the window; None means "find it by its title" (after an
+    update the app restarts but keeps the window that was already open)."""
     if sys.platform != "win32":
         return "not windows"
     import ctypes
@@ -203,6 +205,7 @@ def brand_window(pid: int, root: str, title: str = "KuroLadder"):
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.SendMessageW.restype = ctypes.c_ssize_t
     user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
@@ -216,10 +219,18 @@ def brand_window(pid: int, root: str, title: str = "KuroLadder"):
     def cb(hwnd, _):
         wpid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
-        if wpid.value == pid and user32.IsWindowVisible(hwnd):
-            buf = ctypes.create_unicode_buffer(256)
-            user32.GetWindowTextW(hwnd, buf, 256)
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, buf, 256)
+        if pid is not None and wpid.value == pid:
             if title.lower() in buf.value.lower():
+                found.append(hwnd)
+        elif buf.value.strip().lower() == title.lower():
+            # not our own child process: only an app-mode browser window with exactly our title
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, cls, 64)
+            if cls.value.startswith("Chrome_WidgetWin"):
                 found.append(hwnd)
         return True
 

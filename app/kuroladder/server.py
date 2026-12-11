@@ -423,19 +423,27 @@ def main(open_window=True, port=None):
 
     def brand():
         # Give the window its own taskbar identity and icon (it is drawn by a browser otherwise).
+        # The browser can put its own identity back (after a reload, or when the app restarts for an
+        # update and keeps the same window), so this keeps checking for as long as the app runs.
         global BRAND
-        if browser is None:
+        if sys.platform != "win32":
             return
-        for i in range(40):
-            time.sleep(1.0 if i < 20 else 5.0)
+        i, errors = 0, 0
+        while True:
+            time.sleep(1.0 if i < 20 else (5.0 if i < 45 else 20.0))
             try:
-                BRAND = winutil.brand_window(browser.pid, app_root())
+                BRAND = winutil.brand_window(browser.pid if browser is not None else None, app_root())
+                if BRAND == "window not found" and browser is not None:
+                    BRAND = winutil.brand_window(None, app_root())
+                errors = 0
             except Exception as e:
                 BRAND = f"error: {e!r}"
-            if i in (0, 5, 19, 39) or BRAND.startswith("error"):
+                errors += 1
+            if i in (0, 5, 19, 44) or BRAND.startswith("error"):
                 log("window branding:", BRAND)
-            if BRAND.startswith("error") and i > 3:
+            if errors > 5:
                 break
+            i += 1
 
     threading.Thread(target=brand, daemon=True).start()
 

@@ -1,7 +1,7 @@
 {
- "version": "1.2.1",
- "notes": "- Fixed: the Join the shared ladder screen had no race, league or Join button",
+ "version": "1.2.2",
+ "notes": "- Fixed: the taskbar pin turning back into the browser's after an update or reload",
  "file": "update/KuroLadder_update.zip",
- "size": 360645,
- "sha256": "c2024bb867f93977f1db76efedb0e69df2603874676537a1f790cc37aeb797b5"
+ "size": 360971,
+ "sha256": "2a66d404d29fc71471b583254c8eab16db11b26c5b7edb2d67e93c5f1ecd0804"
 }
