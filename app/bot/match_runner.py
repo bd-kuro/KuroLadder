@@ -213,8 +213,11 @@ def win_foreground_pid():
         return None
 
 
-def win_mute(pid):
-    """Mute one process in the Windows volume mixer (the bot's copy of the game)."""
+def win_mute(pid, mute=True):
+    """Mute (or unmute) one process in the Windows volume mixer. Windows remembers a mute per
+    program, not per window, and both game clients are the same program - so the player's own
+    client can come up muted because the bot's client was muted last time. The player's client is
+    therefore always switched back on, and the bot's is unmuted again just before it closes."""
     try:
         import comtypes
         from pycaw.pycaw import AudioUtilities
@@ -222,7 +225,9 @@ def win_mute(pid):
         done = False
         for session in AudioUtilities.GetAllSessions():
             if session.Process and session.Process.pid == pid:
-                session.SimpleAudioVolume.SetMute(1, None)
+                vol = session.SimpleAudioVolume
+                if bool(vol.GetMute()) != bool(mute):
+                    vol.SetMute(1 if mute else 0, None)
                 done = True
         return done
     except Exception as e:
@@ -307,6 +312,8 @@ async def window_keeper(bot_pid, human_pid, bot_xy):
             win_tuck_away(bot_pid, *bot_xy)
             if not muted and CFG.get("mute_bot", True):
                 muted = win_mute(bot_pid)
+            if human_pid:
+                win_mute(human_pid, False)          # the player's game must never be the silent one
             plan = GAMMA.get("plan")
             if human_pid and plan and plan.get("how") == "monitor" and not plan["done"] and plan.get("save"):
                 hwnd = win_main_window(human_pid)
@@ -774,6 +781,8 @@ async def run_match():
             keeper.cancel()
             keeper = None
         try:
+            if sys.platform == "win32" and bot_proc._process:
+                win_mute(bot_proc._process.pid, False)      # do not leave "muted" remembered for StarCraft II
             bot_proc._clean(verbose=False)
         except Exception as e:
             log("closing the bot client failed:", e)
@@ -808,6 +817,13 @@ async def run_match():
                 await asyncio.wait_for(proc._close_connection(), timeout=3)
             except Exception:
                 pass
+        try:
+            if sys.platform == "win32":
+                for proc in (bot_proc, human_proc):
+                    if proc._process and proc._process.poll() is None:
+                        win_mute(proc._process.pid, False)
+        except Exception:
+            pass
         try:
             await asyncio.sleep(0.5)
             KillSwitch.kill_all()

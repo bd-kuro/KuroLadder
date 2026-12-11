@@ -1,7 +1,7 @@
 {
- "version": "1.0.2",
- "notes": "- Pick how matches open: fullscreen, windowed fullscreen or windowed (Settings, Games)\n- In-game gamma for all three modes\n- Windowed and windowed fullscreen now match your StarCraft II gamma instead of looking dim",
+ "version": "1.0.3",
+ "notes": "- Fixed: no sound in your game (Windows was remembering the bot's mute for all of StarCraft II)",
  "file": "update/KuroLadder_update.zip",
- "size": 343768,
- "sha256": "c97ccf0818cbd94116189b145a8047740cbec7b277505e087ba47c4867e0c2b3"
+ "size": 344043,
+ "sha256": "c2a734774de1fff0ff8aa29cf2ef1d61dda389c217a47466bbfe5ac06c88bbc6"
 }
