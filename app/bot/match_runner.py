@@ -230,6 +230,68 @@ def win_mute(pid):
         return False
 
 
+def display_mode():
+    """'fullscreen' (true, exclusive), 'borderless' (windowed fullscreen) or 'windowed'."""
+    if CFG.get("mode", "human") != "human":
+        return "windowed"
+    dm = CFG.get("display_mode") or ("fullscreen" if CFG.get("fullscreen", True) else "windowed")
+    return dm if dm in ("fullscreen", "borderless", "windowed") else "fullscreen"
+
+
+def set_variable(path, key, value):
+    """Change one line of the StarCraft II settings file (used for the game's own gamma)."""
+    try:
+        if not (path and os.path.isfile(path)):
+            return False
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+        hit = False
+        for i, line in enumerate(lines):
+            if line.split("=", 1)[0] == key:
+                lines[i] = f"{key}={value}"
+                hit = True
+        if not hit:
+            lines.append(f"{key}={value}")
+        tmp = path + ".kl_tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+        return True
+    except Exception as e:
+        log("could not set", key, e)
+        return False
+
+
+def gamma_plan(var_path):
+    """What to do about gamma for this game. True fullscreen: the game applies its own gamma, so a
+    chosen value is written into its settings. Windowed modes: the game ignores gamma, so the
+    monitor is adjusted while the game is open - to the chosen value, or to the game's own."""
+    if CFG.get("mode", "human") != "human" or sys.platform != "win32":
+        return None
+    try:
+        chosen = float(CFG.get("gamma") or 0)
+    except (TypeError, ValueError):
+        chosen = 0.0
+    dm = display_mode()
+    if dm == "fullscreen":
+        if chosen > 0 and set_variable(var_path, "gamma", f"{chosen:.6f}"):
+            log("gamma: wrote", chosen, "to the game's settings")
+            return dict(how="game", gamma=chosen)
+        return None
+    own = 0.0
+    try:
+        own = float(read_vars(var_path)[0].get("gamma") or 0) if var_path and os.path.isfile(var_path) else 0.0
+    except Exception:
+        own = 0.0
+    g = chosen or own
+    if g <= 0 or abs(g - 1.0) < 0.005:
+        return None
+    return dict(how="monitor", gamma=g, save=CFG.get("gamma_save"), done=False)
+
+
+GAMMA = {"plan": None}
+
+
 async def window_keeper(bot_pid, human_pid, bot_xy):
     """For the whole game: keep the bot's window buried and muted. If it ever steals focus,
     hand focus straight back to the player's game."""
@@ -245,6 +307,15 @@ async def window_keeper(bot_pid, human_pid, bot_xy):
             win_tuck_away(bot_pid, *bot_xy)
             if not muted and CFG.get("mute_bot", True):
                 muted = win_mute(bot_pid)
+            plan = GAMMA.get("plan")
+            if human_pid and plan and plan.get("how") == "monitor" and not plan["done"] and plan.get("save"):
+                hwnd = win_main_window(human_pid)
+                if hwnd:
+                    import gamma
+                    plan["done"] = True
+                    plan["report"] = gamma.apply(hwnd, plan["gamma"], plan["save"])
+                    STATUS["gamma"] = plan["report"]
+                    log("gamma:", plan["report"])
             if human_pid:
                 fg = win_foreground_pid()
                 if not settled:
@@ -567,7 +638,8 @@ async def run_match():
     game_map = Map(Path(CFG["map_path"]))
     bw = CFG.get("bot_window") or {}
     bot_xy = (bw.get("x", 0), bw.get("y", 0))
-    fullscreen = bool(CFG.get("fullscreen", True)) and mode == "human"
+    dm = display_mode()
+    fullscreen = dm != "windowed"
     result = dict(match_id=CFG.get("match_id"), outcome="void", reason="", duration=0, replay=None,
                   human=None, bot=None, bot_errors=0, started=time.time())
 
@@ -578,8 +650,8 @@ async def run_match():
                             placement=None)
     if fullscreen:
         # StarCraft II display modes: 0 windowed, 1 windowed fullscreen, 2 true (exclusive) fullscreen.
-        # The library asks for 1; true fullscreen (the one that applies your gamma) is 2.
-        human_proc._arguments["-displayMode"] = "2"
+        # The library asks for 1; true fullscreen (the one that applies the game's own gamma) is 2.
+        human_proc._arguments["-displayMode"] = "2" if dm == "fullscreen" else "1"
     keeper = None
     human_started = False
     try:
@@ -769,6 +841,12 @@ def main():
         pass
     var_path, backup = CFG.get("variables_path"), CFG.get("variables_backup")
     backed_up = backup_variables(var_path, backup) if var_path and backup else False
+    try:
+        import gamma
+        gamma.restore(CFG.get("gamma_save"))            # left over from a game that never got to clean up
+        GAMMA["plan"] = gamma_plan(var_path)
+    except Exception as e:
+        log("gamma setup skipped:", e)
     result = dict(match_id=CFG.get("match_id"), outcome="void", reason="runner crashed", duration=0)
     try:
         result = asyncio.run(run_match())
@@ -776,10 +854,18 @@ def main():
         log("runner crashed:\n" + traceback.format_exc())
         result["reason"] = f"runner crashed: {e!r}"
     finally:
+        try:
+            import gamma
+            if gamma.restore(CFG.get("gamma_save")):
+                log("gamma: monitor put back")
+            if GAMMA.get("plan"):
+                result["gamma"] = {k: v for k, v in GAMMA["plan"].items() if k in ("how", "gamma", "report")}
+        except Exception as e:
+            log("gamma restore failed:", e)
         if backed_up:
             time.sleep(1.5)
-            # with fullscreen on, leave StarCraft II set to true fullscreen for normal games too
-            force = {"displaymode": "2"} if CFG.get("fullscreen", True) and CFG.get("mode") == "human" else None
+            # in true fullscreen mode, leave StarCraft II set to true fullscreen for normal games too
+            force = {"displaymode": "2"} if display_mode() == "fullscreen" and CFG.get("mode") == "human" else None
             result["settings"] = restore_display_settings(var_path, backup, force)
             log("settings:", result["settings"])
             try:

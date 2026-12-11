@@ -18,7 +18,10 @@ from .core import (GM_FLOOR, GM_SIZE, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, 
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
-                        veto_map="", maps_off="", search_feel=True, browser="auto", discord_webhook="")
+                        veto_map="", maps_off="", search_feel=True, browser="auto", discord_webhook="",
+                        display_mode="", gamma=0.0, window_size="1920x1080")
+DISPLAY_MODES = ("fullscreen", "borderless", "windowed")
+WINDOW_SIZES = ("1280x720", "1600x900", "1920x1080", "2560x1440")
 
 
 def post_webhook(url, text):
@@ -104,6 +107,15 @@ class Ladder:
     def settings(self):
         s = dict(DEFAULT_SETTINGS)
         s.update(self.store.get("settings", {}) or {})
+        if s.get("display_mode") not in DISPLAY_MODES:          # older saves only had the fullscreen switch
+            s["display_mode"] = "fullscreen" if s.get("fullscreen", True) else "windowed"
+        try:
+            g = float(s.get("gamma") or 0)
+        except (TypeError, ValueError):
+            g = 0.0
+        s["gamma"] = 0.0 if g <= 0 else round(clamp(g, 0.5, 2.8), 2)
+        if s.get("window_size") not in WINDOW_SIZES:
+            s["window_size"] = "1920x1080"
         return s
 
     def save_settings(self, patch):
@@ -111,8 +123,10 @@ class Ladder:
         for k, v in (patch or {}).items():
             if k in DEFAULT_SETTINGS:
                 s[k] = type(DEFAULT_SETTINGS[k])(v) if not isinstance(DEFAULT_SETTINGS[k], str) else str(v).strip()
+        if "display_mode" in (patch or {}):
+            s["fullscreen"] = s["display_mode"] != "windowed"
         self.store.set("settings", s)
-        return s
+        return self.settings()
 
     def onboard(self, name, league, race):
         with self.lock:
@@ -446,7 +460,11 @@ class Ladder:
         path = winutil.find_sc2(self.settings().get("sc2_path", ""))
         v = winutil.read_variables()
         maps = [m for m in MAPS if os.path.isfile(os.path.join(app_root(), "maps", m + ".SC2Map"))]
-        return dict(found=bool(path), path=path, maps=len(maps),
+        try:
+            own_gamma = round(float(v.get("gamma") or 0), 2) if v else 0.0
+        except (TypeError, ValueError):
+            own_gamma = 0.0
+        return dict(found=bool(path), path=path, maps=len(maps), gamma=own_gamma,
                     display=(f"{v.get('width', '?')}x{v.get('height', '?')}" + (f" @ {v['refreshrate']}Hz" if v.get("refreshrate") else "")) if v else "",
                     hotkeys=v.get("hotkeyprofile", "") if v else "")
 
@@ -660,7 +678,9 @@ class Ladder:
                 bot=dict(name=b["name"], race=c["bot_race"], mmr=c["level"],
                          profile=dict(name=b["name"], style=b["style"], manner=b["manner"], talk=b["talk"], panic=b["panic"],
                                       tilt=b["tilt"], gg=b["gg"], lines=lines)),
-                fullscreen=bool(s.get("fullscreen", True)), keep_open=bool(s.get("keep_open", True)),
+                fullscreen=s["display_mode"] != "windowed", display_mode=s["display_mode"], gamma=s["gamma"],
+                window_size=[int(x) for x in s["window_size"].split("x")],
+                gamma_save=os.path.join(data_dir(), "gamma_restore.json"), keep_open=bool(s.get("keep_open", True)),
                 mute_bot=bool(s.get("mute_bot", True)),
                 replay_path=os.path.join(replays, replay_name),
                 status_path=os.path.join(d, "status.json"), result_path=os.path.join(d, "result.json"),
@@ -713,6 +733,10 @@ class Ladder:
                                 win = (f" Your game window was {dg['size'][0]}x{dg['size'][1]}, "
                                        f"{'had focus' if dg.get('focused') else 'did NOT have focus'}"
                                        f"{', covering the screen' if dg.get('covers_screen') else ', not covering the whole screen'}.")
+                            gm = st.get("gamma") or {}
+                            if gm:
+                                win += (f" Gamma {gm.get('gamma')} was applied to the monitor and is put back when the game closes." if gm.get("ok")
+                                        else f" Gamma could NOT be applied: {gm.get('why', 'unknown reason')}.")
                             c["test_note"] = (f"Test game ran for {res.get('duration', 0)} seconds and closed cleanly.{win} Nothing was recorded."
                                               if ok and n else f"Test game did not run properly: {res.get('reason', 'unknown')}")
                         else:
@@ -802,6 +826,15 @@ class Ladder:
                 import match_runner
                 match_runner.restore_display_settings(winutil.variables_path(), backup)
                 os.remove(backup)
+            except Exception:
+                pass
+        if not (self.current and self.current["phase"] in ("playing", "review", "launching")):
+            try:                    # a game that died before it could put the monitor's gamma back
+                bot_dir = os.path.join(app_root(), "app", "bot")
+                if bot_dir not in sys.path:
+                    sys.path.insert(0, bot_dir)
+                import gamma
+                gamma.restore(os.path.join(data_dir(), "gamma_restore.json"))
             except Exception:
                 pass
 

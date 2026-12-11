@@ -128,7 +128,7 @@ async function pagePlay() {
           <div class="row spread wrap"><div class="seg" id="modes">${modes}</div><div class="row gap6"><span class="muted small">Play as</span><div class="seg" id="races">${races}</div></div></div>
           ${custom}
           <div class="row mt" style="margin-top:24px"><button class="btn red big" id="find">Find match</button>
-          <div class="small muted">${S.mode === "ranked" ? (p.ranked ? "Ranked games move your MMR. Your league follows your MMR straight away, up or down." : "Ranked placement game.") : "Practice game."}<br>Opens StarCraft II in fullscreen (${esc(st.sc2.display || "your saved settings")}).</div></div>
+          <div class="small muted">${S.mode === "ranked" ? (p.ranked ? "Ranked games move your MMR. Your league follows your MMR straight away, up or down." : "Ranked placement game.") : "Practice game."}<br>Opens StarCraft II ${st.settings.display_mode === "windowed" ? "in a " + esc(st.settings.window_size.replace("x", " x ")) + " window" : (st.settings.display_mode === "borderless" ? "in windowed fullscreen" : "in fullscreen (" + esc(st.sc2.display || "your saved settings") + ")")}.</div></div>
         </div>
         <div class="panel"><div class="row spread"><h2>Your last games</h2><a class="link small muted" href="#/matches">All matches</a></div>${recent}</div>
       </div>
@@ -472,7 +472,12 @@ async function pageSettings() {
         <p class="small muted">${S.maps.filter((m) => m.on).length} of ${S.maps.length} maps on. Untick the ones you never want. Drop more .SC2Map files into the app's maps folder to add them.</p>
         <div id="mappool" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 14px">${S.maps.map((m) => `<label class="row gap6 small" style="cursor:pointer"><input type="checkbox" data-map="${esc(m.key)}" ${m.on ? "checked" : ""} ${m.bad ? "disabled" : ""}>${esc(m.name)}${m.bad ? ' <span class="loss">(would not load)</span>' : ""}</label>`).join("")}</div></div>
       <div class="panel"><h2>Games</h2>
-        ${tg("fullscreen", "Start my game in true fullscreen", "Uses the resolution and refresh rate saved in your StarCraft II settings. No alt+enter.")}
+        <label class="field">Play matches in<select id="dmode">${[["fullscreen", "Fullscreen (true fullscreen)"], ["borderless", "Windowed fullscreen (borderless)"], ["windowed", "Windowed"]].map(([k, n]) => `<option value="${k}" ${s.display_mode === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+        <label class="field" id="wsizebox" style="${s.display_mode === "windowed" ? "" : "display:none"}">Window size<select id="wsize">${["1280x720", "1600x900", "1920x1080", "2560x1440"].map((k) => `<option value="${k}" ${s.window_size === k ? "selected" : ""}>${k.replace("x", " x ")}</option>`).join("")}</select></label>
+        <label class="field">In-game gamma <span class="num" id="gval"></span>
+          <input type="range" id="gamma" min="0.5" max="2.8" step="0.05" value="${s.gamma > 0 ? s.gamma : (st.sc2.gamma || 1)}" style="width:100%"></label>
+        <div class="row wrap gap6" style="margin:-4px 0 6px"><button class="btn" id="gsave">Save gamma</button><button class="btn" id="greset">Use my StarCraft II gamma${st.sc2.gamma ? " (" + st.sc2.gamma + ")" : ""}</button></div>
+        <p class="small muted" id="gnote" style="margin:0 0 14px"></p>
         ${tg("keep_open", "Keep StarCraft II open after the game", "Your window stays so you can look around. It closes when you start the next game or close it yourself.")}
         ${tg("mute_bot", "Mute the opponent's hidden game window", "The bot runs in a second, small StarCraft II window behind yours.")}
         ${tg("search_feel", "Short search before a match", "A few seconds of searching, like a real queue.")}
@@ -489,14 +494,28 @@ async function pageSettings() {
     <div class="panel mt"><h2>StarCraft II</h2>
       <p class="${st.sc2.found ? "muted" : "loss"}" style="margin:0 0 10px">${st.sc2.found ? "Found at " + esc(st.sc2.path) : "Not found. Type the folder StarCraft II is installed in (the one that contains the Versions folder)."}</p>
       <div class="row"><input type="text" id="sc2path" style="flex:1" placeholder="C:\\Program Files (x86)\\StarCraft II" value="${esc(s.sc2_path)}"><button class="btn" id="savepath">Save folder</button></div>
-      <p class="muted small mt8">Display: ${esc(st.sc2.display || "unknown")}. Hotkey profile: ${esc(st.sc2.hotkeys || "default")}. Maps in the app: ${st.sc2.maps} of 3. Your StarCraft II settings and hotkeys are only read, never changed, apart from putting the display lines back after each game.</p>
-      <div class="row mt wrap"><button class="btn red" id="testgame">Run a 45-second test game</button><span class="small muted">Checks that both game windows start, yours is fullscreen, and your hotkeys and sound are right. Nothing is recorded.</span></div>
+      <p class="muted small mt8">Display: ${esc(st.sc2.display || "unknown")}. Hotkey profile: ${esc(st.sc2.hotkeys || "default")}. Maps in the app: ${st.sc2.maps} of 3. Your StarCraft II settings and hotkeys are only read, never changed, apart from putting the display lines back after each game and a gamma value if you save one for fullscreen.</p>
+      <div class="row mt wrap"><button class="btn red" id="testgame">Run a 45-second test game</button><span class="small muted">Checks that both game windows start, yours opens in the display mode and gamma you picked, and your hotkeys and sound are right. Nothing is recorded.</span></div>
       <div class="row mt wrap"><button class="btn" data-open="replays">Replays folder</button><button class="btn" data-open="logs">Logs folder</button><button class="btn" data-open="data">Save data folder</button></div></div>`;
   $("#page").onchange = async (e) => { const k = e.target && e.target.dataset ? e.target.dataset.k : null; if (k) { await api("settings", { [k]: e.target.checked }); S.state = null; } };
   $("#save").onclick = async () => { await api("me", { name: $("#name").value, race: $("#race").value }); S.race = $("#race").value; S.state = null; toast("Saved."); pageSettings(); };
   $("#mappool").onchange = async () => { const off = [...document.querySelectorAll("#mappool input")].filter((i) => !i.checked && !i.disabled).map((i) => i.dataset.map);
     if (off.length >= S.maps.length) { toast("Keep at least one map on."); S.maps = null; return pageSettings(); }
     await api("settings", { maps_off: off.join(","), veto_map: "" }); S.maps = null; S.state = null; await refreshState(); };
+  const gnote = () => {
+    const mode = $("#dmode").value, g = Number($("#gamma").value), own = st.sc2.gamma || 0;
+    $("#gval").textContent = s.gamma > 0 || Math.abs(g - (own || 1)) > 0.001 ? g.toFixed(2) : g.toFixed(2) + " (your StarCraft II value)";
+    $("#wsizebox").style.display = mode === "windowed" ? "" : "none";
+    $("#gnote").textContent = mode === "fullscreen"
+      ? "Higher is brighter. In true fullscreen the game applies gamma itself, so a value you save here is written into your StarCraft II settings and stays for normal games too."
+      : "Higher is brighter. StarCraft II ignores its own gamma in this mode, so KuroLadder brightens the monitor the game is on while the game is open and puts it back when the game closes. Other windows on that monitor look brighter too during the game.";
+  };
+  gnote();
+  $("#gamma").oninput = gnote;
+  $("#dmode").onchange = async (e) => { e.stopPropagation(); await api("settings", { display_mode: $("#dmode").value }); S.state = null; gnote(); toast("Display mode saved."); };
+  $("#wsize").onchange = async (e) => { e.stopPropagation(); await api("settings", { window_size: $("#wsize").value }); S.state = null; toast("Window size saved."); };
+  $("#gsave").onclick = async () => { await api("settings", { gamma: Number($("#gamma").value) }); S.state = null; toast("Gamma saved. It applies from your next game."); pageSettings(); };
+  $("#greset").onclick = async () => { await api("settings", { gamma: 0 }); S.state = null; toast("Using your StarCraft II gamma."); pageSettings(); };
   wireUpdate();
   $("#chk").onclick = async () => { S.update = await api("update_check", {}).catch(() => S.update); toast(S.update && S.update.available ? "Update found." : S.update && S.update.latest ? "You have the newest version." : "Could not reach GitHub."); pageSettings(); };
   $("#testgame").onclick = () => queue("test", {});

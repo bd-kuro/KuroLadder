@@ -185,3 +185,8 @@ svg.chart { width: 100%; height: auto; display: block; }
 .bracket .m div { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: 14px; }
 .bracket .m div + div { border-top: 1px solid var(--line); }
 .bracket .m .w { font-weight: 900; } .bracket .m .l { color: var(--dim); } .bracket .m .me { color: var(--red2); }
+
+/* sliders: dark track, red thumb (no white) */
+input[type=range]{-webkit-appearance:none;appearance:none;height:6px;background:#2b2436;border-radius:3px;outline:none;margin:12px 0 6px;padding:0;border:0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;border-radius:50%;background:#e0284f;border:2px solid #14101b;cursor:pointer}
+input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px rgba(224,40,79,.35)}

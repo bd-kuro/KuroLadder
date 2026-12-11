@@ -1,7 +1,7 @@
 {
- "version": "1.0.1",
- "notes": "- The app now updates itself: a banner appears when a new version is out\n- Discord status shows the KuroLadder logo and your league\n- Friend games count for rank",
+ "version": "1.0.2",
+ "notes": "- Pick how matches open: fullscreen, windowed fullscreen or windowed (Settings, Games)\n- In-game gamma for all three modes\n- Windowed and windowed fullscreen now match your StarCraft II gamma instead of looking dim",
  "file": "update/KuroLadder_update.zip",
- "size": 339484,
- "sha256": "a14a6b72a42b2e3c08ab0822b91879f83538893078047225802e1d920e68b054"
+ "size": 343768,
+ "sha256": "c97ccf0818cbd94116189b145a8047740cbec7b277505e087ba47c4867e0c2b3"
 }
