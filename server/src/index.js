@@ -13,7 +13,7 @@ import SEED2 from "./seed2.js";
 const VERSION = 1;
 const STEP = 60, SLOT = 900, SLOTS_PER_DAY = 96, MAX_CATCHUP = 45 * 86400;
 const TARGET_BOTS = 1500, HUMAN_MAX = 7000;      // ladder size; the best a person gets (skill, not MMR: MMR has no cap)
-const K_BASE = 44, SCALE = 600, PLACEMENTS = 5, PERF_GAIN = 14, KEEP_GAMES = 160000;
+const K_BASE = 44, SCALE = 600, PLACEMENTS = 5, KEEP_GAMES = 160000;
 const MAPS = SEED.maps;
 const LEAGUE_GUESS = { bronze: 1500, silver: 2000, gold: 2550, platinum: 3050, diamond: 3700, masters: 4700, unsure: 2600 };
 const GM_FLOOR = 5300;      // same line as the app: nobody is Grandmaster below this (Korea's scale)
@@ -50,7 +50,13 @@ const choice = (a) => a[Math.floor(Math.random() * a.length)];
 const gauss = (mu, sd) => mu + sd * Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
 const expected = (a, b) => 1 / (1 + Math.pow(10, -(a - b) / SCALE));
 const r1 = (v) => Math.round(v * 10) / 10;
-const provisionalK = (games, seasonNo) => K_BASE * (1 + (seasonNo <= 0 ? 3.5 : 1.0) * Math.exp(-games / 12));
+// Acts and episodes (as in Valorant). An act is one calendar month; three acts make an episode. A new
+// act is a soft reset: everyone's MMR is pulled a quarter of the way back to the starting line and
+// the five placement games are worth a third as much. A new episode is a hard reset: everyone is back
+// on the starting MMR with full-size placements. What a bot has learned is never reset.
+const ACTS_PER_EPISODE = 3, SOFT_PULL = 0.25, SOFT_PLACEMENT = 1 / 3;
+const hardAct = (seasonNo) => (Number(seasonNo) || 0) % ACTS_PER_EPISODE === 0;
+const provisionalK = (games, seasonNo) => K_BASE * (1 + (hardAct(seasonNo) ? 3.5 : 1.0) * Math.exp(-games / 12));
 const playerK = provisionalK;      // a human's games move them exactly as far as a bot's do
 const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 
@@ -78,7 +84,7 @@ function humanDelta(p, oppMmr, won, seasonNo, bot = false) {
   const placement = p.placements_left !== undefined ? p.placements_left > 0 : p.s_wins + p.s_losses < PLACEMENTS;
   const surprise = Math.abs((won ? 1 : 0) - expected(p.mmr, oppMmr));      // 0 = as expected, 1 = a huge upset
   if (placement) {
-    const mag = PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise;
+    const mag = (PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise) * (hardAct(seasonNo) ? 1 : SOFT_PLACEMENT);
     return won ? mag : -mag;
   }
   const raw = playerK(p.s_wins + p.s_losses, seasonNo) * surprise;
@@ -98,20 +104,54 @@ function humanDelta(p, oppMmr, won, seasonNo, bot = false) {
 // The first day of a season everyone wants their rank back: people play far more than usual.
 // The first hours are the busiest of all (everyone piles in at once).
 const DAY_ONE_BOOST = 3, OPENING_HOURS = 3, OPENING_BOOST = 6;
-// Nobody arrives on a new ladder at full strength. A bot that is better than the common starting
-// level begins there and unlocks the rest of its skill by playing: about a third after 12 games, two
-// thirds after 33, nearly all of it after 90. So a grinder is back to their real level in a day or
-// two and a casual takes weeks, and its MMR climbs alongside, which keeps a low-ranked bot from
-// playing far above its rank. As a hard stop it never plays more than UNLOCK_CAP above its MMR.
-// (A flat cap on its own was tried first: two held-back players are then exactly as good as their
-// ranks say, neither can pull away, and the top of the ladder froze.) Same rule in the app: core.strength.
-const UNLOCK_GAMES = 30, UNLOCK_CAP = 400;
+// ---- a bot's hidden skill rating: how well it plays right now. MMR is only the visible number and
+// never feeds back into this. Same rules in the app: core.strength.
+//
+// 1. Nobody arrives on a new ladder at full strength: it is a new game for everyone. A bot that is
+//    better than the common starting level begins there and unlocks the rest by playing, slowly:
+//    about a third after 120 games, two thirds after 330, nine tenths after 700. Someone who plays a
+//    lot is near their level within an act; most take an act or two; a casual takes much longer, so a
+//    weaker bot that simply plays more can out-rank a stronger one for a while. A few prodigies
+//    (about one in fifty) get there four times faster. Resets never take any of it away.
+// 2. Learning is not a straight line. Every bot has its own rhythm: every 50 to 160 games it starts
+//    reworking something and plays worse for a while (40 to 280 MMR at the bottom of the dip) before
+//    coming out ahead of where it was. Some bots dip nearly every cycle, some rarely.
+// 3. Now and then a bot simply has a bad week (the more it tilts, the more often), and once in a
+//    while a hot one.
+// All three are worked out from the bot's id, its games played and the clock, so nothing is stored.
+const UNLOCK_GAMES = 300;
 const BOT_MMR_MAX = 7400;       // no bot ranks above the very best real players (Serral, Clem, Maru: about 7,000 to 7,400)
 let UNLOCK_BASE = 2764;         // the common starting MMR; refreshed from meta.start_mmr whenever it is read
+let CLOCK = 0;                  // the ladder's time, set by whoever is about to ask how a bot plays
+const WEEK = 604800;
+function mix(a, b) {            // a repeatable number in [0, 1) for a pair of integers
+  let x = (Math.imul(a | 0, 0x9E3779B1) ^ Math.imul(b | 0, 0x85EBCA6B)) >>> 0;
+  x ^= x >>> 16; x = Math.imul(x, 0x7FEB352D) >>> 0;
+  x ^= x >>> 15; x = Math.imul(x, 0x846CA68B) >>> 0;
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+const prodigy = (id) => mix(id, 7) < 0.02;
+function learningDip(id, games) {
+  const len = Math.floor(50 + 110 * mix(id, 1));                   // this bot's cycle, in games
+  const cycle = Math.floor(games / len), pos = (games % len) / len;
+  const share = 0.2 + 0.25 * mix(id, 2);                           // how much of a cycle is spent reworking
+  if (pos >= share || mix(id, 200 + cycle) < 0.15 + 0.4 * mix(id, 5)) return 0;   // some cycles go clean
+  const depth = (60 + 140 * mix(id, 3)) * (0.6 + 0.8 * mix(id, 100 + cycle));
+  return depth * Math.sin(Math.PI * pos / share);
+}
+function weekSwing(id, tilt, t) {
+  const w = t / WEEK + mix(id, 4);                                 // everyone's week turns over at a different hour
+  const wi = Math.floor(w), pos = w - wi;
+  const roll = mix(id, 1000 + wi), ramp = Math.min(1, pos * 7, (1 - pos) * 7);   // a day to slide in, a day to come out
+  if (roll < 0.05 + 0.06 * (tilt || 0)) return -(120 + 240 * mix(id, 2000 + wi)) * ramp;
+  if (roll > 0.96) return (60 + 120 * mix(id, 3000 + wi)) * ramp;
+  return 0;
+}
 function strength(b) {
-  if (b.skill <= UNLOCK_BASE) return b.skill;
-  const shown = UNLOCK_BASE + (b.skill - UNLOCK_BASE) * (1 - Math.exp(-(b.wins + b.losses) / UNLOCK_GAMES));
-  return Math.min(shown, Math.max(b.mmr + UNLOCK_CAP, UNLOCK_BASE));
+  let s = b.skill;
+  if (s > UNLOCK_BASE) s = UNLOCK_BASE + (s - UNLOCK_BASE) * (1 - Math.exp(-(b.wins + b.losses) / (prodigy(b.id) ? UNLOCK_GAMES / 4 : UNLOCK_GAMES)));
+  return Math.max(600, s - learningDip(b.id, b.wins + b.losses) + weekSwing(b.id, b.tilt, CLOCK));
 }
 // How strong a bot is for YOUR game: what it will actually play at while it is new, its MMR once settled.
 const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * strength(b); };
@@ -317,6 +357,7 @@ async function getMeta(env, keys, now) {
   const out = {};
   for (const r of rows) out[r.key] = r.value;
   if (Number(out.start_mmr) > 0) UNLOCK_BASE = Number(out.start_mmr);
+  if (now) CLOCK = now;
   return out;
 }
 const setMeta = (env, k, v) => run(env, "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2", k, String(v));
@@ -355,22 +396,24 @@ function practice(b, won) {
   b.pot = Math.min(HUMAN_MAX, b.pot + 0.6 * Math.max(0, 1 - b.pot / HUMAN_MAX) * (won ? 0.9 : 1.1));
   const gap = b.pot - b.skill;
   if (gap > 0) b.skill += gap * (b.learn || 0.004) * (won ? 0.9 : 1.15);
+  // tilt: from the fourth loss in a row, each further loss costs real skill, more for those who tilt
+  // easily. It comes back through playing, like everything else.
+  if (!won && b.streak <= -SLUMP_FROM) b.skill = Math.max(900, b.skill - SLUMP_LOSS * (b.tilt || 0));
 }
-function kFor(b, surprise, seasonNo) {
-  const perf = b.perf || 0;
-  let k = provisionalK(b.s_wins + b.s_losses, seasonNo);
-  if (perf * surprise > 0) k *= 1 + PERF_GAIN * Math.min(Math.abs(perf), 0.35);
-  b.perf = Math.round((0.88 * perf + 0.12 * surprise) * 10000) / 10000;
-  return k;
-}
-// A bot's MMR change: the same placements as yours, then the normal step, which grows for a bot that
-// keeps beating (or missing) what its rank predicts. That is what lets MMR keep up with a bot that is
-// unlocking its skill; without it the strong bots sat hundreds of MMR under their level for weeks.
+const SLUMP_FROM = 4, SLUMP_LOSS = 10;
+// rust: after three days without a game a bot loses 0.4% of its skill a night, down to 15% off its ceiling
+const RUST_AFTER_DAYS = 3, RUST_PER_NIGHT = 0.004, RUST_FLOOR = 0.85;
+// A bot's MMR change: the plain step, the same size as yours, plus a small pull (4% a game) toward
+// the level it really plays at. No placements, minimums or streak bonus. Why the pull: bots are only
+// ever matched with bots of about the same MMR, and on a ladder like that the plain step alone takes
+// months to spread out (tested: after five weeks the best bot sat 1,100 MMR under its level and the
+// worst 700 over). Every boost tried instead (bigger steps for whoever keeps winning, big placements,
+// minimum gains) stretched the ladder the other way. With the pull, a bot's MMR is its level give or
+// take about 100, and it lags a little while the bot is still improving.
+const CALIBRATE = 0.04;
 function botDelta(b, oppMmr, won, seasonNo) {
-  if (b.s_wins + b.s_losses < PLACEMENTS) return humanDelta(b, oppMmr, won, seasonNo, true);
-  const exp = expected(b.mmr, oppMmr);
-  const surprise = (won ? 1 : 0) - exp;
-  return kFor(b, surprise, seasonNo) * surprise;
+  const step = provisionalK(b.s_wins + b.s_losses, seasonNo) * ((won ? 1 : 0) - expected(b.mmr, oppMmr));
+  return step + CALIBRATE * (strength(b) - (b.mmr + step));
 }
 function addRecord(x, won, oppRace, map) {
   const rec = typeof x.rec === "string" ? (x.rec = JSON.parse(x.rec || "{}")) : (x.rec ||= {});
@@ -452,7 +495,7 @@ async function tick(env, now, maxSteps = 10) {
 
   let day = Math.floor((t + 4 * 3600) / 86400), slot = Math.floor(t / SLOT);
   while (t + STEP <= now && steps < maxSteps) {
-    t += STEP; steps += 1;
+    t += STEP; steps += 1; CLOCK = t;
     // 1. games that have ended
     const done = live.filter((g) => g.end <= t).sort((x, y) => x.end - y.end);
     if (done.length) {
@@ -570,6 +613,8 @@ function newDay(env, t) {
         skill=CASE WHEN skill > pot THEN skill - (skill - pot)*0.05 ELSE skill END,
         pot=min(${HUMAN_MAX}.0, max(900.0, pot + trend + 1.5*${U} + coalesce((SELECT CAST(value AS REAL) FROM meta WHERE key='pot_shift'), 0)))
         WHERE state=0`),
+    run(env, `UPDATE bots SET skill = skill - (skill - 900.0) * ${RUST_PER_NIGHT} WHERE state=0 AND last_played > 0
+        AND last_played < ?1 AND skill > 900.0 + ${RUST_FLOOR} * (pot - 900.0)`, t - RUST_AFTER_DAYS * 86400),
     run(env, `UPDATE bots SET trend=CASE abs(random()) % 5 WHEN 3 THEN round(1.0 + (abs(random()) % 4000)/1000.0, 2)
         WHEN 4 THEN round(-4.0 + (abs(random()) % 3000)/1000.0, 2) ELSE 0.0 END WHERE state=0 AND ${PCT} < 1500`),
     // how much people play wanders a little...
@@ -594,6 +639,9 @@ function newDay(env, t) {
 // A new month: season records reset, everyone plays placements again (MMR carries over), a few
 // people quit and the same number of new accounts appear from the reserve.
 function newSeason(env, key, seasonNo, busy, t) {
+  const START = "coalesce((SELECT CAST(value AS REAL) FROM meta WHERE key='start_mmr'), " + START_MMR + ")";
+  // new episode: everyone back on the starting line; new act: a quarter of the way back
+  const pull = hardAct(seasonNo) ? 1 : SOFT_PULL;
   return [
     setMeta(env, "season_start", t),
     run(env, `INSERT INTO meta (key, value) SELECT 'season_' || (SELECT value FROM meta WHERE key='season_key'),
@@ -601,6 +649,8 @@ function newSeason(env, key, seasonNo, busy, t) {
           SELECT name, mmr, 0 AS kind FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}
           UNION ALL SELECT name, mmr, 1 FROM players WHERE ranked=1 AND banned=0 ORDER BY mmr DESC LIMIT 50))
         WHERE true ON CONFLICT(key) DO NOTHING`),
+    run(env, `UPDATE bots SET mmr = mmr + (${START} - mmr) * ?1, perf=0`, pull),
+    run(env, `UPDATE players SET mmr = mmr + (${START} - mmr) * ?1`, pull),
     run(env, "UPDATE bots SET s_wins=0, s_losses=0, season_peak=mmr, streak=0 WHERE state=0"),
     run(env, "UPDATE players SET s_wins=0, s_losses=0, season_peak=mmr, streak=0, ranked=0, placements_left=?1", PLACEMENTS),
     run(env, `UPDATE bots SET state=1 WHERE state=0 AND mmr < 5000 AND abs(random()) % 100 < 3

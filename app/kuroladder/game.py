@@ -14,7 +14,7 @@ from . import replay as replay_mod
 from . import learn, roster, winutil
 from .core import (START_MMR, BRONZE_FLOOR, GM_FLOOR, GM_SIZE, MASTERS_TIER_TOP, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
-                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX)
+                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act)
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
@@ -302,7 +302,7 @@ class Ladder:
             return n
 
     def on_month(self, old_key, new_key, ts):
-        """Season rollover: archive the standings, reset season records, new placements."""
+        """A new act (calendar month): archive the standings, soft or hard reset, new placements."""
         with self.lock:
             if self.store.get("season") == new_key:
                 return
@@ -324,6 +324,11 @@ class Ladder:
             if old_key:
                 self.store.set("season_no", int(self.store.get("season_no", 0) or 0) + 1)
             self.sim.season_reset(new_key, ts, churn=bool(old_key))
+            if old_key:
+                # new act: a quarter of the way back to the start; new episode: all the way back
+                pull = 1.0 if hard_act(self.store.get("season_no", 0)) else SOFT_PULL
+                p["mmr"] = p["mmr"] + (START_MMR - p["mmr"]) * pull
+                p["streak"] = 0
             p["s_wins"] = p["s_losses"] = 0
             p["ranked"] = False
             p["placements_left"] = PLACEMENTS
@@ -335,7 +340,8 @@ class Ladder:
         key, start, end = season_bounds(time.time())
         no = int(self.store.get("season_no", 0) or 0)
         return dict(key=key, number=no, name=season_name(key, no), start=start, end=end,
-                    days_left=max(0, int((end - time.time()) // 86400)), born=self.store.get("ladder_born"))
+                    days_left=max(0, int((end - time.time()) // 86400)), born=self.store.get("ladder_born"),
+                    next_hard=hard_act(no + 1))
 
     # ------------------------------------------------------------------ ladder views
     def row(self, b, rank=None):

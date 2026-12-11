@@ -60,7 +60,7 @@ function drawRail() {
     const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>' : "";
     return `<a class="${on ? "on" : ""}" href="#/${k}">${label}${tag}</a>`;
   }).join("");
-  if (st) $("#railfoot").innerHTML = `<div><b>${esc(st.season.name)}</b></div><div>${st.season.days_left} days left</div>
+  if (st) $("#railfoot").innerHTML = `<div title="${esc(st.season.name)}"><b>${esc(st.season.name.split(" (")[0])}</b></div><div title="${st.season.next_hard ? "The next act opens a new episode: everyone goes back to the same starting MMR and plays full placements." : "The next act is a soft reset: every MMR is pulled a quarter of the way back to the start, then five small placement games."}">${st.season.days_left} days left, then ${st.season.next_hard ? "a new episode" : "a soft reset"}</div>
     <div class="mt8"><span class="dot"></span><b>${st.online}</b> online, <b>${st.in_game}</b> in a game</div><div>${fmtNum(st.games_today)} games in the last day</div>${st.shared && st.shared.on ? `<div class="mt8" style="color:var(--violet2)"><b>Shared ladder</b>${st.shared.ok ? "" : " (offline)"}</div>` : ""}`;
 }
 function go(route) { location.hash = "#/" + route; }
@@ -149,10 +149,10 @@ async function pagePlay() {
       <label class="field" style="margin:0">Playstyle<select id="cstyle"><option value="">Any</option><option value="standard">Standard</option><option value="macro">Greedy macro</option><option value="allin">All-in</option><option value="turtle">Turtle</option><option value="harass">Harasser</option><option value="cheese">Cheeser</option><option value="timing">Timing attacks</option></select></label>
       <label class="field" style="margin:0">Map<select id="cmap"><option value="">Any</option>${(S.maps || []).map((m) => `<option value="${esc(m.key)}">${esc(m.name)}</option>`).join("")}</select></label></div>
       <div class="small muted mt8">Unranked games never change MMR. Use them to practice against a specific kind of opponent.</div>`;
-  const record = `<div class="tiles mt"><div class="tile"><div class="v num">${p.s_wins}–${p.s_losses}</div><div class="k">this season</div></div>
+  const record = `<div class="tiles mt"><div class="tile"><div class="v num">${p.s_wins}–${p.s_losses}</div><div class="k">this act</div></div>
     <div class="tile"><div class="v num">${pct(p.s_wins, p.s_losses)}</div><div class="k">win rate</div></div>
     <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div>
-    <div class="tile"><div class="v num">${p.ranked ? p.season_peak : "–"}</div><div class="k">season peak</div></div></div>`;
+    <div class="tile"><div class="v num">${p.ranked ? p.season_peak : "–"}</div><div class="k">act peak</div></div></div>`;
   const fresh = st.ranked_count < 60 ? `<div class="panel mb"><h2>A brand new ladder</h2><p class="muted" style="margin:0">Everyone starts ${esc(st.season.name.split(" (")[0])} unranked, bots included. ${st.ranked_count} of ${st.ladder_size} players have finished placements so far. Leagues fill in as games get played, in real time, so the top of the ladder takes days to take shape.</p></div>` : "";
   const live = st.live.length ? st.live.slice(0, 7).map((g) => `<div class="it">${raceChip(g.a_race)}<span class="link" onclick="go('profile/${g.a_id}')">${esc(g.a)}</span><span class="dim">vs</span>${raceChip(g.b_race)}<span class="link" onclick="go('profile/${g.b_id}')">${esc(g.b)}</span>${g.friend ? '<span class="badge red">friend</span>' : ""}<span class="t">${esc(g.map)} ${fmtDur(g.elapsed)}</span></div>`).join("") : `<div class="empty">Nobody is in a game right now.</div>`;
   const feed = st.feed.length ? st.feed.slice(0, 9).map((g) => `<div class="it">${raceChip(g.w_race)}<span class="link" onclick="go('profile/${g.winner_id}')">${esc(g.winner)}</span><span class="dim">beat</span><span class="link" onclick="go('profile/${g.loser_id}')">${esc(g.loser)}</span>${g.note ? `<span class="badge red">${esc(g.note)}</span>` : ""}<span class="t">${fmtDur(g.dur)}, ${ago(g.ts)}</span></div>`).join("") : `<div class="empty">No finished games yet. Give it a few minutes.</div>`;
@@ -235,7 +235,7 @@ function vsCard(c) {
   const p = S.state.player; const o = c.card;
   const me = `<div class="side">${emblem(p.ranked ? p.league : "unranked", p.tier, 76)}<div class="name">${esc(p.name)}</div><div class="row gap6" style="justify-content:center">${raceChip(c.race)}<span class="muted">${p.ranked ? esc(p.league_name) + ", " + p.mmr + " MMR" : "Unranked"}</span></div></div>`;
   const them = `<div class="side opp">${emblem(o.league, o.tier, 76)}<div class="name">${pname(o)}</div><div class="row gap6" style="justify-content:center">${raceChip(o.race)}<span class="muted">${o.ranked ? esc(o.league_name) + ", " + o.mmr + " MMR" : "Unranked, in placements"}</span></div>
-    <div class="small muted mt8">${o.wins}–${o.losses} this season${o.h2h[0] + o.h2h[1] ? `, you are ${o.h2h[0]}–${o.h2h[1]} against them` : ""}</div>${o.style_name ? `<div class="small mt8">Known for: <b>${esc(o.style_name)}</b></div>` : ""}</div>`;
+    <div class="small muted mt8">${o.wins}–${o.losses} this act${o.h2h[0] + o.h2h[1] ? `, you are ${o.h2h[0]}–${o.h2h[1]} against them` : ""}</div>${o.style_name ? `<div class="small mt8">Known for: <b>${esc(o.style_name)}</b></div>` : ""}</div>`;
   return `<div class="vs">${me}<div class="mid">VS</div>${them}</div>`;
 }
 function drawFlow() {
@@ -290,11 +290,11 @@ async function pageLadder() {
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
-  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players with at least ${d.gm_cut} MMR, and nobody has climbed that far this season.</div>` : "";
+  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players with at least ${d.gm_cut} MMR, and nobody has climbed that far yet this act.</div>` : "";
   $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Rank is MMR: cross a line and your league changes at once. One ladder for every region, with league lines set at Korea's. Standings refresh every 5 minutes.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
     <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
-    <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">Season</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
+    <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">This act</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
     <div class="pager"><button class="btn" id="prev" ${d.page <= 0 ? "disabled" : ""}>Previous</button><span class="muted num">Page ${d.page + 1} of ${pages}</span><button class="btn" id="next" ${d.page >= pages - 1 ? "disabled" : ""}>Next</button></div>`;
   $("#tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) { L.league = b.dataset.l; L.page = 0; pageLadder(); } };
   $("#q").onchange = (e) => { L.q = e.target.value.trim(); L.page = 0; pageLadder(); };
@@ -416,12 +416,12 @@ async function pageStats() {
   if (!a.games) { $("#page").innerHTML = `<h1>Stats</h1><div class="panel"><div class="empty">Your stats and MMR graph show up here once you have played.</div></div>`; return; }
   const row = (label, k, f) => `<tr><td>${label}</td><td class="r num"><b>${f(r[k])}</b></td><td class="r num">${f(d.season[k])}</td><td class="r num muted">${f(a[k])}</td></tr>`;
   const n1 = (v) => (v == null ? "–" : (Math.round(v * 10) / 10).toLocaleString("en-US")), tm = (v) => (v == null ? "–" : fmtDur(v));
-  const avg = `<table><thead><tr><th></th><th class="r">Last 20 games</th><th class="r">This season</th><th class="r">All time</th></tr></thead><tbody>
+  const avg = `<table><thead><tr><th></th><th class="r">Last 20 games</th><th class="r">This act</th><th class="r">All time</th></tr></thead><tbody>
     ${row("Games", "games", n1)}${row("Win rate", "winrate", (v) => (v == null ? "–" : v + "%"))}${row("APM", "apm", n1)}${row("Workers at 6:00", "wrk6", n1)}${row("Supply at 8:00", "sup8", n1)}
     ${row("Average unspent", "unspent", n1)}${row("Supply blocked per game", "block_s", tm)}${row("Idle production per game", "idle_s", tm)}${row("Biggest army (value)", "peak_army", n1)}
     ${row("Army killed for each 1 lost", "trade", n1)}${row("Game length", "avg_len", tm)}</tbody></table>`;
   const split = (obj, labelFn) => `<table><thead><tr><th></th><th class="r">Games</th><th class="r">W–L</th><th class="r">Win rate</th></tr></thead><tbody>${Object.entries(obj).map(([k, v]) => `<tr><td>${labelFn(k)}</td><td class="r num">${v.games || 0}</td><td class="r num">${v.games ? v.wins + "–" + v.losses : "–"}</td><td class="r num">${v.games ? v.winrate + "%" : "–"}</td></tr>`).join("")}</tbody></table>`;
-  const seasons = d.seasons.length ? `<table><thead><tr><th>Season</th><th>Finished</th><th class="r">MMR</th><th class="r">Rank</th><th class="r">W–L</th></tr></thead><tbody>${d.seasons.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.league ? esc(s.league) : '<span class="muted">Unranked</span>'}</td><td class="r num">${s.mmr || "–"}</td><td class="r num">${s.rank || "–"}</td><td class="r num">${s.wins != null ? s.wins + "–" + s.losses : "–"}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Finished seasons are listed here.</div>`;
+  const seasons = d.seasons.length ? `<table><thead><tr><th>Act</th><th>Finished</th><th class="r">MMR</th><th class="r">Rank</th><th class="r">W–L</th></tr></thead><tbody>${d.seasons.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.league ? esc(s.league) : '<span class="muted">Unranked</span>'}</td><td class="r num">${s.mmr || "–"}</td><td class="r num">${s.rank || "–"}</td><td class="r num">${s.wins != null ? s.wins + "–" + s.losses : "–"}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Finished seasons are listed here.</div>`;
   const tro = Object.entries(d.trophies || {}).map(([k, v]) => `<span class="badge">${esc(k.replace("cup:", "Kuro Cup ").replace("major:", "Kuro Major ").replace("pro_player:", "Pro Cup "))} ×${v}</span>`).join(" ");
   $("#page").innerHTML = `<h1>Stats</h1><p class="sub">Peak ${d.peak || "–"} MMR. Best win streak ${d.best_streak}, worst losing streak ${d.worst_streak}.</p>
     <div class="panel mb"><h2>MMR over time</h2>${mmrChart(d.graph.filter((g) => !g.placement))}</div>
@@ -429,7 +429,7 @@ async function pageStats() {
       <div class="grid" style="align-content:start"><div class="panel"><h2>By opponent race</h2>${split(d.by_race, (k) => raceChip(k) + " " + cap(k))}</div>
       <div class="panel"><h2>By map</h2>${split(d.by_map, esc)}</div></div></div>
     <div class="grid g2e mt"><div class="panel"><h2>By game length</h2>${split(Object.fromEntries(d.length_buckets.map((b) => [b.label, b])), esc)}</div>
-      <div class="panel"><h2>Seasons</h2>${seasons}${tro ? `<h3 class="mt">Trophies</h3><div class="row wrap gap6">${tro}</div>` : ""}</div></div>`;
+      <div class="panel"><h2>Past acts</h2>${seasons}${tro ? `<h3 class="mt">Trophies</h3><div class="row wrap gap6">${tro}</div>` : ""}</div></div>`;
 }
 
 /* ---------------------------------------------------------------- profile (same page for bots and you) */
@@ -447,7 +447,7 @@ async function pageProfile(id, page) {
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${emblem(p.league, p.tier, 96)}
       <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1><div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
       <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${Object.keys(p.trophies || {}).length ? `<div class="row gap6 wrap mt8">${troBadges(p.trophies)}</div>` : ""}</div></div>
-    <div class="tiles mb"><div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this season</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">season win rate</div></div>
+    <div class="tiles mb"><div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
       <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div></div>
     <div class="grid g2"><div class="panel"><h2>MMR over time</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
@@ -629,11 +629,12 @@ function showOnboarding() {
     const head = shared ? `<h1>Join the shared ladder</h1><p class="muted">One ladder for you and your friends: the same 1,500 bots, the same standings, and you can see each other's rank and games. It has its own save, so your private ladder is untouched.</p>
       <label class="field">Your name on the shared ladder<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>
       <p class="small muted" style="margin-top:-6px">Everyone on the shared ladder sees this name, and it can't be changed later.</p>`
-      : `<h1>Welcome to KuroLadder</h1><p class="muted">A private ranked ladder against 1,000 bots that play, tilt and type like people. Season 0 starts now and everybody is unranked.</p>
+      : `<h1>Welcome to KuroLadder</h1><p class="muted">A private ranked ladder against 1,000 bots that play, tilt and type like people. Episode 1, Act 1 starts now and everybody is unranked.</p>
       <label class="field">Your name<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>`;
     $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
-      <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. League lines are Korea's, so a league here is a little harder to reach than at home.</p>
+      <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. League lines are Korea's, so a league here is a little harder to reach than at home. Bots start from that same line and unlock their skill only by playing, so the top leagues fill in over the first few weeks.</p>
+      <p class="small muted">The ladder runs in acts and episodes. An act is a calendar month and ends in a soft reset: every MMR moves a quarter of the way back to the start, then five small placement games. Every third act opens a new episode, a hard reset with everyone back on the starting MMR.</p>
       <label class="field">Which server do you usually play on?<div class="seg" id="oregion">${Object.entries(RNAME).map(([k, n]) => `<button class="${region === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
     if ($("#oback")) $("#oback").onclick = async () => { try { await api("mode", { online: false }); } catch (e) { toast(e.message); } location.reload(); };

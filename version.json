@@ -1,7 +1,7 @@
 {
- "version": "1.4.3",
- "notes": "Bots now unlock their skill by playing. A bot better than the starting level begins there and gets stronger with every game (about two thirds unlocked after 33 games), with its MMR climbing alongside, and it never plays more than 400 above its MMR. A low-ranked bot no longer plays like a much higher one.\nNo bot ranks above 7,400 MMR, about the level of the very best real players.\nMinimum MMR change: a win over someone more than two ranks below you is now worth only what the odds say.",
+ "version": "1.5.0",
+ "notes": "Bots now have a hidden skill rating, separate from MMR. It decides how they play; MMR is only the visible number.\nSkill is unlocked by playing: most bots need an act or two to get near their ceiling, a few prodigies are much faster. Nothing is handed out for having a high MMR.\nLearning goes up and down: every bot has its own rhythm of dips while it reworks something, then comes out ahead. Bots also have bad weeks (and the odd hot one), lose skill on long losing streaks, and get rusty after three days away.\nActs and episodes: an act is a calendar month and ends in a soft reset (every MMR a quarter of the way back to the start, five small placement games). Every third act opens a new episode with a hard reset.\nSeason wording in the app is now acts. This is Episode 1, Act 1.",
  "file": "update/KuroLadder_update.zip",
- "size": 405228,
- "sha256": "b5c85def9d62a8e4da609fee3458356357e3a407cad31f4b8bceeb118b851e63"
+ "size": 407669,
+ "sha256": "38a7bbad45454f229806b328b804b12031140fde2d3a05db05f59331e16096b2"
 }

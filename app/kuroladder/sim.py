@@ -14,9 +14,12 @@ import random
 import time
 
 from .core import (BOT_MMR_MAX, GM_FLOOR, GM_SIZE, K_BASE, MAPS, PLACEMENTS, RATING_SCALE, START_MMR, clamp, expected,
-                   human_delta, provisional_k, season_bounds, strength)
-from . import roster
+                   SOFT_PULL, hard_act, provisional_k, season_bounds, strength)
+from . import core, roster
 
+CALIBRATE = 0.04                # how much of the gap between a bot's MMR and its level closes each game
+SLUMP_FROM, SLUMP_LOSS = 4, 10.0
+RUST_AFTER_DAYS, RUST_PER_NIGHT, RUST_FLOOR = 3, 0.004, 0.85
 STEP = 60                       # matchmaking runs once per simulated minute
 SESSION_SLOT = 900              # people decide to sit down and play in 15-minute blocks
 SLOTS_PER_DAY = 86400 // SESSION_SLOT
@@ -204,33 +207,21 @@ class Sim:
         gap = pot - b["skill"]
         if gap > 0:
             b["skill"] += gap * x.get("learn", 0.004) * (1.15 if not won else 0.9)
-
-    PERF_GAIN = 14.0
-
-    def k_for(self, b, surprise):
-        """How far this game moves this player's rating. Like the real ladder, the system stays
-        unsure about anyone who keeps beating (or missing) its expectations, so players who are far
-        from where they belong travel fast and settled players barely move."""
-        x = b["x"]
-        perf = x.get("perf", 0.0)
-        k = provisional_k(b["s_wins"] + b["s_losses"], self.season_no)
-        if perf * surprise > 0:
-            k *= 1.0 + self.PERF_GAIN * min(abs(perf), 0.35)
-        x["perf"] = round(0.88 * perf + 0.12 * surprise, 4)
-        return k
+        # tilt: from the fourth loss in a row each further loss costs real skill; playing brings it back
+        if not won and b["streak"] <= -SLUMP_FROM:
+            b["skill"] = max(900.0, b["skill"] - SLUMP_LOSS * (b.get("tilt") or 0.0))
 
     def delta(self, b, opp_mmr, won):
-        """A bot's MMR change: the same placements as yours, then the normal step, bigger for a bot
-        that keeps beating (or missing) what its rank predicts so MMR keeps up as it unlocks its skill."""
-        games = b["s_wins"] + b["s_losses"]
-        if games < PLACEMENTS:
-            return human_delta(b["mmr"], opp_mmr, won, games, self.season_no, True, b["streak"], bot=True)
-        surprise = (1.0 if won else 0.0) - expected(b["mmr"], opp_mmr)
-        return self.k_for(b, surprise) * surprise
+        """A bot's MMR change: the plain step, the same size as yours, plus a small pull toward the
+        level it really plays at, so MMR follows skill in days instead of months. No placements,
+        minimums or streak bonus (same as the shared ladder's service: botDelta)."""
+        k = provisional_k(b["s_wins"] + b["s_losses"], self.season_no)
+        step = k * ((1.0 if won else 0.0) - expected(b["mmr"], opp_mmr))
+        return step + CALIBRATE * (strength(b) - (b["mmr"] + step))
 
     def apply(self, w, l, w_race, l_race, ts, game_map, dur, note, record=True):
         """Rate a finished game between two bots."""
-        # bots move by exactly the rules that move you (core.human_delta): no extra boost for anyone
+        # see delta(): the plain step plus a small pull toward the level the bot really plays at
         w_before, l_before = w["mmr"], l["mmr"]
         w["mmr"] = min(BOT_MMR_MAX, w["mmr"] + self.delta(w, l_before, True))
         l["mmr"] = max(600.0, l["mmr"] + self.delta(l, w_before, False))
@@ -347,7 +338,11 @@ class Sim:
             if "pot" in x:
                 x["pot"] = clamp(x["pot"] + b["trend"] + r.gauss(0, 1.5), 900.0, 6900.0)
                 if b["skill"] > x["pot"]:
-                    b["skill"] -= (b["skill"] - x["pot"]) * 0.05      # rust: not playing well above your ceiling for long
+                    b["skill"] -= (b["skill"] - x["pot"]) * 0.05      # nobody plays above their ceiling for long
+                # rust: three days without a game and skill starts to slip, down to 15% off the ceiling
+                last = b.get("last_played") or 0
+                if 0 < last < ts - RUST_AFTER_DAYS * 86400 and b["skill"] > 900.0 + RUST_FLOOR * (x["pot"] - 900.0):
+                    b["skill"] -= (b["skill"] - 900.0) * RUST_PER_NIGHT
             if r.random() < 0.015:
                 b["trend"] = round(r.choice([0.0, 0.0, 0.0, r.uniform(1.0, 5.0), r.uniform(-4.0, -1.0)]), 2)
             if r.random() < 0.01:
@@ -385,6 +380,7 @@ class Sim:
         key = season_bounds(t)[0]
         while t + STEP <= now:
             t += STEP
+            core.CLOCK = t          # how a bot plays depends on the week it is, so replay with the right clock
             games += self.finish_games(t)
             s2 = int(t // SESSION_SLOT)
             if s2 != slot:
@@ -401,18 +397,25 @@ class Sim:
                     self.new_day(t)
                 self.start_sessions(t)
             self.matchmake(t)
+        core.CLOCK = None
         self.store.set("sim_time", t)
         self.save()
         return games
 
     # ------------------------------------------------------------------ seasons
     def season_reset(self, new_key, ts, churn=True):
-        """New month: season records reset and everyone plays placements again. MMR carries over
-        (soft reset). A few people quit and new accounts appear."""
+        """New month, new act: records reset and everyone plays placements again. A new act pulls
+        every MMR a quarter of the way back to the start (soft reset); the first act of an episode
+        puts everyone back on the start (hard reset). What a bot has learned stays. A few people
+        quit and new accounts appear."""
         r = self.rng
         self.season_no = int(self.store.get("season_no", 0) or 0)
+        pull = 1.0 if hard_act(self.season_no) else SOFT_PULL
         quitters = []
         for b in self.bots.values():
+            if churn:
+                b["mmr"] += (START_MMR - b["mmr"]) * pull
+                b["x"]["perf"] = 0.0
             b["s_wins"] = b["s_losses"] = 0
             b["season_peak"] = b["mmr"]
             b["streak"] = 0

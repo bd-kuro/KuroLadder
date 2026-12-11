@@ -20,7 +20,7 @@ from . import replay as replay_mod
 from . import roster
 from . import winutil
 from .core import (GM_FLOOR, GM_SIZE, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
-                   season_name, REGIONS)
+                   season_name, REGIONS, hard_act)
 from .game import Ladder, match_summary, post_webhook
 from .sim import Sim
 
@@ -426,7 +426,8 @@ class OnlineLadder(Ladder):
         key = s.get("key") or time.strftime("%Y-%m", time.gmtime())
         end = s.get("ends") or time.time()
         return dict(key=key, number=int(s.get("no") or 0), name=season_name(key, int(s.get("no") or 0)), start=None, end=end,
-                    days_left=max(0, int((end - time.time()) // 86400)), born=None)
+                    days_left=max(0, int((end - time.time()) // 86400)), born=None,
+                    next_hard=hard_act(int(s.get("no") or 0) + 1))
 
     def world_counts(self):
         ranked_n = len(self.sim.standings())

@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.4.3"
+VERSION = "1.5.0"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -87,10 +87,30 @@ K_BASE = 44.0             # an even game moves about 22 MMR
 START_MMR = 2600.0        # every account starts here, hidden, until placements are done
 
 
+# Acts and episodes (as in Valorant). An act is one calendar month; three acts make an episode. A new
+# act is a soft reset: everyone's MMR is pulled a quarter of the way back to the starting line and the
+# five placement games are worth a third as much. A new episode is a hard reset: everyone is back on
+# the starting MMR with full-size placements. What a bot has learned is never reset.
+ACTS_PER_EPISODE = 3
+SOFT_PULL = 0.25
+SOFT_PLACEMENT = 1.0 / 3.0
+
+
+def hard_act(season_no) -> bool:
+    """True for the first act of an episode (acts are counted from 0)."""
+    return int(season_no or 0) % ACTS_PER_EPISODE == 0
+
+
+def episode_act(season_no):
+    """(episode, act), both counted from 1."""
+    n = int(season_no or 0)
+    return n // ACTS_PER_EPISODE + 1, n % ACTS_PER_EPISODE + 1
+
+
 def provisional_k(games_this_season: int, season_no: int = 0) -> float:
-    """How far one game moves a rating. New accounts swing hard and settle over ~40 games;
-    in later seasons the early-season swing is much smaller because MMR carries over."""
-    boost = 3.5 if season_no <= 0 else 1.0
+    """How far one game moves a rating. After a hard reset ratings swing hard and settle over ~40
+    games; in the other acts the early swing is much smaller because most of the MMR carries over."""
+    boost = 3.5 if hard_act(season_no) else 1.0
     return K_BASE * (1.0 + boost * math.exp(-games_this_season / 12.0))
 
 
@@ -151,30 +171,81 @@ def streak_mult(run: int) -> float:
     return min(1.6, 1.0 + 0.15 * (run - 2)) if run >= 3 else 1.0
 
 
-UNLOCK_GAMES = 30.0       # a bot better than the starting level unlocks its skill by playing: ~2/3 after 33 games
-UNLOCK_CAP = 400.0        # ...and never plays more than this far above its MMR
+# ---- a bot's hidden skill rating: how well it plays right now. MMR is only the visible number and
+# never feeds back into this. The shared ladder's service has the same rules (strength in index.js).
+#  1. A bot better than the common starting level begins there and unlocks the rest by playing: a
+#     third after 120 games, two thirds after 330, nine tenths after 700 (an act or two for most).
+#     About one bot in fifty is a prodigy and gets there four times faster. Resets never undo it.
+#  2. Learning is not a straight line: every 50 to 160 games (its own rhythm) a bot starts reworking
+#     something and plays worse for a while, 40 to 280 MMR at the bottom, before coming out ahead.
+#  3. Now and then a bot has a bad week (more often if it tilts easily), once in a while a hot one.
+# All of it is worked out from the bot's id, games played and the clock, so nothing is stored.
+UNLOCK_GAMES = 300.0
 BOT_MMR_MAX = 7400.0      # no bot ranks above the very best real players (about 7,000 to 7,400)
+WEEK = 604800.0
+CLOCK = None              # the private ladder sets this while it replays time that has passed
 
 
-def strength(b, base: float = None) -> float:
-    """How well a bot can play right now (same rule as the shared ladder's service). Nobody arrives
-    on a new ladder at full strength: a bot above the common starting level begins there and unlocks
-    the rest by playing games, with its MMR climbing alongside."""
+def mix(a: int, b: int) -> float:
+    """A repeatable number in [0, 1) for a pair of integers (identical to mix() in the service)."""
+    x = ((int(a) * 0x9E3779B1) ^ (int(b) * 0x85EBCA6B)) & 0xFFFFFFFF
+    x ^= x >> 16
+    x = (x * 0x7FEB352D) & 0xFFFFFFFF
+    x ^= x >> 15
+    x = (x * 0x846CA68B) & 0xFFFFFFFF
+    x ^= x >> 16
+    return x / 4294967296.0
+
+
+def prodigy(bot_id) -> bool:
+    return mix(bot_id, 7) < 0.02
+
+
+def learning_dip(bot_id, games: int) -> float:
+    """How far below its level a bot plays right now because it is reworking something."""
+    games = int(games)
+    length = int(50 + 110 * mix(bot_id, 1))                 # this bot's cycle, in games
+    cycle, pos = games // length, (games % length) / length
+    share = 0.2 + 0.25 * mix(bot_id, 2)                     # how much of a cycle is spent reworking
+    if pos >= share or mix(bot_id, 200 + cycle) < 0.15 + 0.4 * mix(bot_id, 5):      # some cycles go clean
+        return 0.0
+    depth = (60 + 140 * mix(bot_id, 3)) * (0.6 + 0.8 * mix(bot_id, 100 + cycle))
+    return depth * math.sin(math.pi * pos / share)
+
+
+def week_swing(bot_id, tilt: float, t: float) -> float:
+    """A bad week (negative) or a hot one (positive); zero most weeks."""
+    w = t / WEEK + mix(bot_id, 4)                           # everyone's week turns over at a different hour
+    wi = math.floor(w)
+    pos = w - wi
+    roll, ramp = mix(bot_id, 1000 + wi), min(1.0, pos * 7, (1 - pos) * 7)      # a day to slide in, a day to come out
+    if roll < 0.05 + 0.06 * (tilt or 0.0):
+        return -(120 + 240 * mix(bot_id, 2000 + wi)) * ramp
+    if roll > 0.96:
+        return (60 + 120 * mix(bot_id, 3000 + wi)) * ramp
+    return 0.0
+
+
+def strength(b, base: float = None, t: float = None) -> float:
+    """How well a bot plays right now: its hidden skill rating."""
     base = START_MMR if base is None else base
-    if b["skill"] <= base:
-        return b["skill"]
-    shown = base + (b["skill"] - base) * (1.0 - math.exp(-(b["wins"] + b["losses"]) / UNLOCK_GAMES))
-    return min(shown, max(b["mmr"] + UNLOCK_CAP, base))
+    bot_id, games = b.get("id", 1), b["wins"] + b["losses"]
+    s = b["skill"]
+    if s > base:
+        s = base + (s - base) * (1.0 - math.exp(-games / (UNLOCK_GAMES / 4.0 if prodigy(bot_id) else UNLOCK_GAMES)))
+    t = t if t is not None else CLOCK if CLOCK is not None else time.time()
+    return max(600.0, s - learning_dip(bot_id, games) + week_swing(bot_id, b.get("tilt"), t))
 
 
 def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, season_no: int, placement: bool, streak: int,
                 bot: bool = False) -> float:
     """The MMR change for one rated game. `streak` is the streak before this game (+wins / -losses).
-    Bots use the same placements and step size but not the minimums or the streak bonus: across a
-    whole ladder of bots those stretch the standings until MMR stops meaning skill."""
+    Bots do not use this at all (see sim.delta): they move by the plain step with no placements,
+    minimums or streak bonus, because across a whole ladder of bots each of those stretches the
+    standings until MMR stops meaning skill."""
     surprise = abs((1.0 if won else 0.0) - expected(mmr, opp))       # 0 = as expected, 1 = a huge upset
     if placement:
-        mag = PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise
+        mag = (PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise) * (1.0 if hard_act(season_no) else SOFT_PLACEMENT)
         return mag if won else -mag
     raw = k_factor(games_this_season, False, season_no) * surprise
     if bot:
@@ -192,7 +263,7 @@ def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, seaso
 
 
 def season_bounds(ts: float):
-    """Seasons are calendar months in local time. Returns (key 'YYYY-MM', start ts, end ts)."""
+    """Acts are calendar months in local time. Returns (key 'YYYY-MM', start ts, end ts)."""
     lt = time.localtime(ts)
     start = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
     y, m = (lt.tm_year + 1, 1) if lt.tm_mon == 12 else (lt.tm_year, lt.tm_mon + 1)
@@ -207,7 +278,10 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augus
 def season_name(key: str, number=None) -> str:
     y, m = key.split("-")
     month = f"{MONTHS[int(m) - 1]} {y}"
-    return month if number is None else f"Season {number} ({month})"
+    if number is None:
+        return month
+    ep, act = episode_act(number)
+    return f"Episode {ep}, Act {act} ({month})"
 
 
 # --------------------------------------------------------------------------- paths

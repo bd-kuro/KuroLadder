@@ -19,7 +19,7 @@ WHAT HAPPENS WHEN YOU PRESS FIND MATCH
   - Every replay is saved with its date and result. Matches > "Open the replays folder".
 
 THE LADDER
-  - Season 0: everybody, bots included, starts unranked. Five placement games, each worth 300 to 500
+  - Episode 1, Act 1: everybody, bots included, starts unranked. Five placement games, each worth 300 to 500
     MMR, then your league is simply your MMR. Cross a line and you move up or down straight away.
   - After placements a game moves you at least 50 MMR when the opponent is within two ranks of you
     (25 when they are further away). Three or more wins or losses in a row make each game count for
@@ -27,8 +27,16 @@ THE LADDER
   - League lines are Korea's: Silver 2080, Gold 2600, Platinum 2960, Diamond 3400, Masters 4680.
   - Bot games are simulated in real time. A bot game lasts as long as a real one, and the ladder keeps
     moving while the app is closed (it catches up from the clock when you open it again).
-  - Seasons are calendar months. Grandmaster is the top 50 players at 5300 MMR or more.
-  - The first day of a season is busy: bots play far more than usual to get their rank back.
+  - Acts and episodes. An act is a calendar month and ends in a soft reset: every MMR moves a quarter
+    of the way back to the start and the five placement games are worth a third as much (100 to 167).
+    Every third act opens a new episode: a hard reset, everyone back on the starting MMR, full-size
+    placements (300 to 500).
+  - Grandmaster is the top 50 players at 5300 MMR or more.
+  - The first day of an act is busy: bots play far more than usual to get their rank back.
+  - Bots have a hidden skill rating that decides how they play; MMR is only the visible number. Skill
+    is unlocked by playing (most bots need an act or two to get near their ceiling, a few prodigies
+    are much faster), slips after three days without a game, and drops on a long losing streak.
+    Resets never touch it.
   - Tournaments: Kuro Cup (8 players), Kuro Major (16), and Pro Cups for Grandmasters.
 
 NICE TO KNOW
