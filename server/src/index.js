@@ -58,27 +58,37 @@ const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 // Placement games are worth 300 to 500 each: 400 against an equal opponent, more for an upset, never
 // less than 300. After that every game
 // moves you at least 50 when the opponent is within two ranks (Gold 1 to Gold 3 is two ranks) and at
-// least 25 when they are further away, and a streak of three or more in either direction makes each
+// least 25 when they are further away (except a win over someone far below you), and a streak of three or more in either direction makes each
 // game count for more: +15% a game, up to +60%.
 const PLACEMENT_MIN = 300, PLACEMENT_MAX = 500, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
 const LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];      // Korea's league lines, Bronze floor to Masters 1 top
 function tierIndex(mmr) {
   for (let i = 0; i < 6; i++) {
     const lo = LINES[i], hi = LINES[i + 1];
-    if (mmr < hi || i === 5) return i * 3 + clamp(Math.floor((mmr - lo) / ((hi - lo) / 3)), 0, 2);
+    if (mmr < hi) return i * 3 + clamp(Math.floor((mmr - lo) / ((hi - lo) / 3)), 0, 2);
   }
-  return 17;
+  // above Masters 1 the steps carry on at the same width, so "two ranks apart" still means something up there
+  return 18 + Math.floor((mmr - LINES[6]) / ((LINES[6] - LINES[5]) / 3));
 }
 const streakMult = (n) => (n >= 3 ? Math.min(1.6, 1 + 0.15 * (n - 2)) : 1);
-function humanDelta(p, oppMmr, won, seasonNo) {
-  const placement = p.placements_left > 0;
+// Bots use the same placements and the same step size, but not the minimums or the streak bonus:
+// across 1,500 bots those push the strong up and the weak down a little every game, and the whole
+// ladder stretches until MMR stops meaning skill (tested: +2,400 at the top in four weeks).
+function humanDelta(p, oppMmr, won, seasonNo, bot = false) {
+  const placement = p.placements_left !== undefined ? p.placements_left > 0 : p.s_wins + p.s_losses < PLACEMENTS;
   const surprise = Math.abs((won ? 1 : 0) - expected(p.mmr, oppMmr));      // 0 = as expected, 1 = a huge upset
   if (placement) {
     const mag = PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise;
     return won ? mag : -mag;
   }
   const raw = playerK(p.s_wins + p.s_losses, seasonNo) * surprise;
-  let mag = Math.max(raw, Math.abs(tierIndex(p.mmr) - tierIndex(oppMmr)) <= 2 ? MIN_NEAR : MIN_FAR);
+  if (bot) return won ? raw : -raw;
+  // The minimum: 50 within two ranks, 25 further apart. One exception: beating someone more than two
+  // ranks BELOW you is worth only what the odds say, or whoever is on top could farm weaker players
+  // and climb without end.
+  const gap = tierIndex(p.mmr) - tierIndex(oppMmr);
+  const floor = Math.abs(gap) <= 2 ? MIN_NEAR : won && gap > 2 ? 0 : MIN_FAR;
+  let mag = Math.max(raw, floor);
   if (!placement) {
     const run = won ? (p.streak > 0 ? p.streak + 1 : 1) : (p.streak < 0 ? -p.streak + 1 : 1);
     mag *= streakMult(run);
@@ -88,7 +98,23 @@ function humanDelta(p, oppMmr, won, seasonNo) {
 // The first day of a season everyone wants their rank back: people play far more than usual.
 // The first hours are the busiest of all (everyone piles in at once).
 const DAY_ONE_BOOST = 3, OPENING_HOURS = 3, OPENING_BOOST = 6;
-const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * b.skill; };
+// Nobody arrives on a new ladder at full strength. A bot that is better than the common starting
+// level begins there and unlocks the rest of its skill by playing: about a third after 12 games, two
+// thirds after 33, nearly all of it after 90. So a grinder is back to their real level in a day or
+// two and a casual takes weeks, and its MMR climbs alongside, which keeps a low-ranked bot from
+// playing far above its rank. As a hard stop it never plays more than UNLOCK_CAP above its MMR.
+// (A flat cap on its own was tried first: two held-back players are then exactly as good as their
+// ranks say, neither can pull away, and the top of the ladder froze.) Same rule in the app: core.strength.
+const UNLOCK_GAMES = 30, UNLOCK_CAP = 400;
+const BOT_MMR_MAX = 7400;       // no bot ranks above the very best real players (Serral, Clem, Maru: about 7,000 to 7,400)
+let UNLOCK_BASE = 2764;         // the common starting MMR; refreshed from meta.start_mmr whenever it is read
+function strength(b) {
+  if (b.skill <= UNLOCK_BASE) return b.skill;
+  const shown = UNLOCK_BASE + (b.skill - UNLOCK_BASE) * (1 - Math.exp(-(b.wins + b.losses) / UNLOCK_GAMES));
+  return Math.min(shown, Math.max(b.mmr + UNLOCK_CAP, UNLOCK_BASE));
+}
+// How strong a bot is for YOUR game: what it will actually play at while it is new, its MMR once settled.
+const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * strength(b); };
 const seasonKey = (ts) => new Date(ts * 1000).toISOString().slice(0, 7);
 function seasonEnd(ts) {
   const d = new Date(ts * 1000);
@@ -270,7 +296,7 @@ async function upgrade(env, from, now) {
 }
 
 async function getMeta(env, keys, now) {
-  const want = keys.includes("sim_time") && !keys.includes("schema") ? [...keys, "schema"] : keys;
+  const want = keys.includes("sim_time") && !keys.includes("schema") ? [...keys, "schema", "start_mmr"] : keys;
   const sql = `SELECT key, value FROM meta WHERE key IN (${want.map(() => "?").join(",")})`;
   let rows;
   try {
@@ -290,6 +316,7 @@ async function getMeta(env, keys, now) {
   }
   const out = {};
   for (const r of rows) out[r.key] = r.value;
+  if (Number(out.start_mmr) > 0) UNLOCK_BASE = Number(out.start_mmr);
   return out;
 }
 const setMeta = (env, k, v) => run(env, "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2", k, String(v));
@@ -302,9 +329,9 @@ function hourWeight(tz, night, ts) {
   return HOUR_CURVE[h] * (wd === 0 || wd === 6 ? 1.25 : 0.93);
 }
 function effective(a, b, bRace, map) {
-  let s = a.skill + a.form + ({ terran: a.off_t, zerg: a.off_z, protoss: a.off_p }[bRace] || 0);
+  let s = strength(a) + a.form + ({ terran: a.off_t, zerg: a.off_z, protoss: a.off_p }[bRace] || 0);
   if (map === a.fav_map) s += 25; else if (map === a.bad_map) s -= 25;
-  s += styleEdge(a.style, b.style, a.skill);
+  s += styleEdge(a.style, b.style, strength(a));
   if (a.streak < 0) s -= Math.min(-a.streak, 5) * 14 * a.tilt; else if (a.streak > 0) s += Math.min(a.streak, 5) * 4;
   return s;
 }
@@ -335,6 +362,15 @@ function kFor(b, surprise, seasonNo) {
   if (perf * surprise > 0) k *= 1 + PERF_GAIN * Math.min(Math.abs(perf), 0.35);
   b.perf = Math.round((0.88 * perf + 0.12 * surprise) * 10000) / 10000;
   return k;
+}
+// A bot's MMR change: the same placements as yours, then the normal step, which grows for a bot that
+// keeps beating (or missing) what its rank predicts. That is what lets MMR keep up with a bot that is
+// unlocking its skill; without it the strong bots sat hundreds of MMR under their level for weeks.
+function botDelta(b, oppMmr, won, seasonNo) {
+  if (b.s_wins + b.s_losses < PLACEMENTS) return humanDelta(b, oppMmr, won, seasonNo, true);
+  const exp = expected(b.mmr, oppMmr);
+  const surprise = (won ? 1 : 0) - exp;
+  return kFor(b, surprise, seasonNo) * surprise;
 }
 function addRecord(x, won, oppRace, map) {
   const rec = typeof x.rec === "string" ? (x.rec = JSON.parse(x.rec || "{}")) : (x.rec ||= {});
@@ -399,11 +435,10 @@ async function tick(env, now, maxSteps = 10) {
     await batch(env, stmts);
   };
   const apply = (w, l, wRace, lRace, ts, map, dur, note) => {
-    const expW = expected(w.mmr, l.mmr);
-    const kw = kFor(w, 1 - expW, seasonNo), kl = kFor(l, -(1 - expW), seasonNo);
     const wBefore = w.mmr, lBefore = l.mmr;
-    w.mmr += kw * (1 - expW);
-    l.mmr = Math.max(600, l.mmr - kl * (1 - expW));
+    const dw = botDelta(w, lBefore, true, seasonNo), dl = botDelta(l, wBefore, false, seasonNo);
+    w.mmr = Math.min(BOT_MMR_MAX, w.mmr + dw);
+    l.mmr = Math.max(600, l.mmr + dl);
     for (const [x, won, oppRace] of [[w, true, lRace], [l, false, wRace]]) {
       bump(x, won, ts);
       if (isRanked(x)) { x.peak = Math.max(x.peak, x.mmr); x.season_peak = Math.max(x.season_peak, x.mmr); }
@@ -824,19 +859,19 @@ async function ping(env, p, body, now) {
 
 // Find an opponent: a bot near your MMR that is online and not in a game, the way the app picks one.
 async function queue(env, p, body, now) {
-  const m = await getMeta(env, ["state"], now);
+  const m = await getMeta(env, ["state", "start_mmr"], now);
   const st = JSON.parse(m.state || "{}");
   const busy = new Set();
   for (const g of st.live || []) { busy.add(g.a); busy.add(g.b); }
   const online = new Set(Object.keys(st.sessions || {}).map(Number));
   const exclude = new Set([...(body.exclude || []).map(Number), ...safeParse(p.last_opps).slice(-6)]);
-  const EST = "(min(1.0,(s_wins+s_losses)/20.0)*mmr + (1-min(1.0,(s_wins+s_losses)/20.0))*skill)";
   const [cands, held] = await batch(env, [
-    run(env, `SELECT *, ${EST} AS est FROM bots WHERE state=0 ORDER BY abs(${EST} - ?1) LIMIT 80`, p.mmr),
+    run(env, "SELECT * FROM bots WHERE state=0 ORDER BY abs(mmr - ?1) LIMIT 160", p.mmr),
     run(env, "SELECT bot_id FROM holds WHERE until > ?1 AND player_id != ?2", now, p.id),
   ]);
   for (const h of held.results) busy.add(h.bot_id);
-  const free = cands.results.filter((b) => !busy.has(b.id) && !exclude.has(b.id));
+  for (const b of cands.results) b.est = est(b);
+  const free = cands.results.filter((b) => !busy.has(b.id) && !exclude.has(b.id)).sort((x, y) => Math.abs(x.est - p.mmr) - Math.abs(y.est - p.mmr));
   if (!free.length) return fail(503, "Nobody is free to play right now. Try again in a moment.");
   let pool = [];
   for (let w = 90; w <= 900 && pool.length < 3; w += 60) pool = free.filter((b) => online.has(b.id) && Math.abs(b.est - p.mmr) <= w);
@@ -850,7 +885,7 @@ async function queue(env, p, body, now) {
     const r = Math.random();
     let luck = gauss(0, 80);
     if (r < 0.07) luck -= uniform(200, 450); else if (r > 0.955) luck += uniform(120, 260);
-    const level = Math.round(clamp(b.skill + b.form + luck + (b.streak < 0 ? -Math.min(-b.streak, 5) * 14 * b.tilt : 0), 1200, 6500));
+    const level = Math.round(clamp(strength(b) + b.form + luck + (b.streak < 0 ? -Math.min(-b.streak, 5) * 14 * b.tilt : 0), 1200, 6500));
     const info = { mode: body.mode === "unranked" ? "unranked" : "ranked", level, bot_race: raceFor(b), bot_name: b.name };
     const res = await batch(env, [
       run(env, "DELETE FROM holds WHERE player_id=?1", p.id),
@@ -879,7 +914,7 @@ async function result(env, p, body, now, ctx) {
     await batch(env, [release, idle]);
     return json({ counted: false, me: mine(p) });
   }
-  const m = await getMeta(env, ["season_no"], now);
+  const m = await getMeta(env, ["season_no", "start_mmr"], now);
   const seasonNo = Number(m.season_no) || 0;
   const b = await first(env, "SELECT * FROM bots WHERE id=?", hold.bot_id);
   if (!b) { await batch(env, [release, idle]); return json({ counted: false, me: mine(p) }); }
@@ -897,7 +932,7 @@ async function result(env, p, body, now, ctx) {
   addRecord(p, won, info.bot_race, map);
   const opps = [...safeParse(p.last_opps), b.id].slice(-10);
   // the bot's side of the same game
-  b.mmr = Math.max(600, b.mmr + provisionalK(b.s_wins + b.s_losses, seasonNo) * ((won ? 0 : 1) - expected(b.mmr, before)));
+  b.mmr = clamp(b.mmr + botDelta(b, before, !won, seasonNo), 600, BOT_MMR_MAX);
   bump(b, !won, now);
   if (isRanked(b)) { b.peak = Math.max(b.peak, b.mmr); b.season_peak = Math.max(b.season_peak, b.mmr); }
   addRecord(b, !won, myRace, map);

@@ -14,7 +14,7 @@ from . import replay as replay_mod
 from . import learn, roster, winutil
 from .core import (START_MMR, BRONZE_FLOOR, GM_FLOOR, GM_SIZE, MASTERS_TIER_TOP, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
-                   rating_delta, season_bounds, season_name)
+                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX)
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
@@ -586,7 +586,7 @@ class Ladder:
         if b.get("est_exact") is not None:       # the shared ladder already worked it out for this game
             return float(b["est_exact"])
         w = min(1.0, (b["s_wins"] + b["s_losses"]) / 20.0)
-        return w * b["mmr"] + (1 - w) * b["skill"]
+        return w * b["mmr"] + (1 - w) * strength(b)
 
     def pick_opponent(self, p, exclude=()):
         mmr = p["mmr"]
@@ -620,7 +620,7 @@ class Ladder:
         elif roll > 0.955:
             luck += r.uniform(120, 260)       # on fire
         streak_pen = -min(-b["streak"], 5) * 14 * b["tilt"] if b["streak"] < 0 else 0
-        return int(clamp(b["skill"] + b["form"] + luck + streak_pen, 1200, 6500))
+        return int(clamp(strength(b) + b["form"] + luck + streak_pen, 1200, 6500))
 
     def opp_card(self, b, level=None):
         ranked = self.sim.is_ranked(b)
@@ -1033,9 +1033,7 @@ class Ladder:
         p["mmr"] = max(800.0, p["mmr"] + delta)
         # the bot's side of the same game: rating, record, practice, and its match history
         b_before = b["mmr"]
-        bexp = expected(b["mmr"], before)
-        bk = provisional_k(b["s_wins"] + b["s_losses"], self.sim.season_no)
-        b["mmr"] = max(600.0, b["mmr"] + bk * ((0.0 if won else 1.0) - bexp))
+        b["mmr"] = clamp(b["mmr"] + self.sim.delta(b, before, not won), 600.0, BOT_MMR_MAX)
         b["wins" if not won else "losses"] += 1
         b["s_wins" if not won else "s_losses"] += 1
         b["streak"] = (b["streak"] - 1 if b["streak"] < 0 else -1) if won else (b["streak"] + 1 if b["streak"] > 0 else 1)

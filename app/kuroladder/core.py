@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -137,12 +137,13 @@ _TIER_LINES = [BRONZE_FLOOR, 2080, 2600, 2960, 3400, 4680, MASTERS_TIER_TOP]
 
 
 def tier_index(mmr: float) -> int:
-    """Ranks counted from the bottom: Bronze 3 = 0, Bronze 2 = 1 ... Masters 1 = 17."""
+    """Ranks counted from the bottom: Bronze 3 = 0, Bronze 2 = 1 ... Masters 1 = 17, then on up."""
     for i in range(6):
         lo, hi = _TIER_LINES[i], _TIER_LINES[i + 1]
-        if mmr < hi or i == 5:
+        if mmr < hi:
             return i * 3 + int(clamp(math.floor((mmr - lo) / ((hi - lo) / 3.0)), 0, 2))
-    return 17
+    # above Masters 1 the steps carry on at the same width, so "two ranks apart" still means something up there
+    return 18 + int(math.floor((mmr - _TIER_LINES[6]) / ((_TIER_LINES[6] - _TIER_LINES[5]) / 3.0)))
 
 
 def streak_mult(run: int) -> float:
@@ -150,14 +151,40 @@ def streak_mult(run: int) -> float:
     return min(1.6, 1.0 + 0.15 * (run - 2)) if run >= 3 else 1.0
 
 
-def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, season_no: int, placement: bool, streak: int) -> float:
-    """Your MMR change for one rated game. `streak` is your streak before this game (+wins / -losses)."""
+UNLOCK_GAMES = 30.0       # a bot better than the starting level unlocks its skill by playing: ~2/3 after 33 games
+UNLOCK_CAP = 400.0        # ...and never plays more than this far above its MMR
+BOT_MMR_MAX = 7400.0      # no bot ranks above the very best real players (about 7,000 to 7,400)
+
+
+def strength(b, base: float = None) -> float:
+    """How well a bot can play right now (same rule as the shared ladder's service). Nobody arrives
+    on a new ladder at full strength: a bot above the common starting level begins there and unlocks
+    the rest by playing games, with its MMR climbing alongside."""
+    base = START_MMR if base is None else base
+    if b["skill"] <= base:
+        return b["skill"]
+    shown = base + (b["skill"] - base) * (1.0 - math.exp(-(b["wins"] + b["losses"]) / UNLOCK_GAMES))
+    return min(shown, max(b["mmr"] + UNLOCK_CAP, base))
+
+
+def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, season_no: int, placement: bool, streak: int,
+                bot: bool = False) -> float:
+    """The MMR change for one rated game. `streak` is the streak before this game (+wins / -losses).
+    Bots use the same placements and step size but not the minimums or the streak bonus: across a
+    whole ladder of bots those stretch the standings until MMR stops meaning skill."""
     surprise = abs((1.0 if won else 0.0) - expected(mmr, opp))       # 0 = as expected, 1 = a huge upset
     if placement:
         mag = PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise
         return mag if won else -mag
     raw = k_factor(games_this_season, False, season_no) * surprise
-    mag = max(raw, MIN_NEAR if abs(tier_index(mmr) - tier_index(opp)) <= 2 else MIN_FAR)
+    if bot:
+        return raw if won else -raw
+    # The minimum: 50 within two ranks, 25 further apart. One exception: beating someone more than two
+    # ranks BELOW you is worth only what the odds say, or whoever is on top could farm weaker players
+    # and climb without end.
+    gap = tier_index(mmr) - tier_index(opp)
+    floor = MIN_NEAR if abs(gap) <= 2 else 0.0 if (won and gap > 2) else MIN_FAR
+    mag = max(raw, floor)
     if not placement:
         run = (streak + 1 if streak > 0 else 1) if won else (-streak + 1 if streak < 0 else 1)
         mag *= streak_mult(run)

@@ -13,8 +13,8 @@ import math
 import random
 import time
 
-from .core import (GM_FLOOR, GM_SIZE, K_BASE, MAPS, PLACEMENTS, RATING_SCALE, START_MMR, clamp, expected,
-                   provisional_k, season_bounds)
+from .core import (BOT_MMR_MAX, GM_FLOOR, GM_SIZE, K_BASE, MAPS, PLACEMENTS, RATING_SCALE, START_MMR, clamp, expected,
+                   human_delta, provisional_k, season_bounds, strength)
 from . import roster
 
 STEP = 60                       # matchmaking runs once per simulated minute
@@ -161,13 +161,13 @@ class Sim:
 
     # ------------------------------------------------------------------ one game
     def effective(self, a, b, b_race, game_map):
-        s = a["skill"] + a["form"]
+        s = strength(a) + a["form"]
         s += {"terran": a["off_t"], "zerg": a["off_z"], "protoss": a["off_p"]}.get(b_race, 0.0)
         if game_map == a["fav_map"]:
             s += 25
         elif game_map == a["bad_map"]:
             s -= 25
-        s += style_edge(a["style"], b["style"], a["skill"])
+        s += style_edge(a["style"], b["style"], strength(a))
         st = a["streak"]
         if st < 0:
             s -= min(-st, 5) * 14 * a["tilt"]
@@ -219,14 +219,21 @@ class Sim:
         x["perf"] = round(0.88 * perf + 0.12 * surprise, 4)
         return k
 
+    def delta(self, b, opp_mmr, won):
+        """A bot's MMR change: the same placements as yours, then the normal step, bigger for a bot
+        that keeps beating (or missing) what its rank predicts so MMR keeps up as it unlocks its skill."""
+        games = b["s_wins"] + b["s_losses"]
+        if games < PLACEMENTS:
+            return human_delta(b["mmr"], opp_mmr, won, games, self.season_no, True, b["streak"], bot=True)
+        surprise = (1.0 if won else 0.0) - expected(b["mmr"], opp_mmr)
+        return self.k_for(b, surprise) * surprise
+
     def apply(self, w, l, w_race, l_race, ts, game_map, dur, note, record=True):
         """Rate a finished game between two bots."""
-        exp_w = expected(w["mmr"], l["mmr"])
-        kw = self.k_for(w, 1 - exp_w)
-        kl = self.k_for(l, -(1 - exp_w))
+        # bots move by exactly the rules that move you (core.human_delta): no extra boost for anyone
         w_before, l_before = w["mmr"], l["mmr"]
-        w["mmr"] += kw * (1 - exp_w)
-        l["mmr"] = max(600.0, l["mmr"] - kl * (1 - exp_w))
+        w["mmr"] = min(BOT_MMR_MAX, w["mmr"] + self.delta(w, l_before, True))
+        l["mmr"] = max(600.0, l["mmr"] + self.delta(l, w_before, False))
         for x, won, opp_race in ((w, True, l_race), (l, False, w_race)):
             x["wins" if won else "losses"] += 1
             x["s_wins" if won else "s_losses"] += 1
