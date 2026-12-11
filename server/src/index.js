@@ -145,7 +145,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
   "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
 ];
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -205,6 +205,24 @@ function fullReset(env, t) {
   ];
 }
 
+// One-off (11 Dec 2026): game 2062, KuRo's placement loss to Niostax, is called off. The app fought
+// another window for focus for the first 26 seconds of it. Each line only acts while the game is
+// still marked as counted, so running it twice changes nothing.
+const VOID_2062 = "EXISTS (SELECT 1 FROM games WHERE id=2062 AND a=-1 AND b=1725 AND note='')";
+function voidGame2062(env) {
+  return [
+    run(env, `UPDATE players SET mmr=mmr+402.2, losses=losses-1, s_losses=s_losses-1,
+        streak=CASE WHEN streak=-1 THEN 2 ELSE streak END,
+        rec=json_remove(json_set(rec, '$.vs.Z[1]', json_extract(rec, '$.vs.Z[1]') - 1), '$.maps.ThunderbirdAIE')
+        WHERE id=1 AND losses>0 AND ${VOID_2062}`),
+    run(env, `UPDATE players SET placements_left=max(0, ${PLACEMENTS}-(s_wins+s_losses)), ranked=(s_wins+s_losses>=${PLACEMENTS}),
+        peak=max(peak, mmr), season_peak=max(season_peak, mmr) WHERE id=1 AND ${VOID_2062}`),
+    run(env, `UPDATE bots SET mmr=mmr-179, wins=max(0, wins-1), s_wins=max(0, s_wins-1) WHERE id=1725 AND ${VOID_2062}`),
+    run(env, "UPDATE games SET note='called off', delta=0, winner=0, a_after=a_mmr, b_after=b_mmr WHERE id=2062 AND a=-1 AND b=1725 AND note=''"),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
+  ];
+}
+
 async function upgrade(env, from, now) {
   const stmts = SCHEMA.map((x) => env.DB.prepare(x));
   if (from >= 1 && from < 4) {
@@ -227,6 +245,7 @@ async function upgrade(env, from, now) {
   }
   await batch(env, stmts);
   if (from >= 3 && from < 5) await batch(env, fullReset(env, Math.floor(now / STEP) * STEP));
+  if (from === 5) await batch(env, voidGame2062(env));
   if (from < 3) {
     const rows = await all(env, "SELECT id, pot, bg FROM bots");
     // Everyone started at 2600 MMR, but the average player here plays like about 2900, so a bot's
