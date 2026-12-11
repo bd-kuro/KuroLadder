@@ -1,8 +1,9 @@
-"""Updates. On start the app asks GitHub whether a newer KuroLadder has been released. If so it
+"""Updates. On start the app asks GitHub whether a newer KuroLadder is out. If so it
 shows a banner; pressing Update downloads the small update file (just the app's own code, a few
 MB at most), unpacks it over the app folder and restarts the app. Your ladder and replays live
 elsewhere and are not touched. No internet, no check, no problem."""
 
+import hashlib
 import io
 import json
 import os
@@ -16,10 +17,11 @@ import zipfile
 from .core import VERSION, app_root, data_dir
 
 REPO = "bd-kuro/KuroLadder"
-API = os.environ.get("KL_UPDATE_API") or f"https://api.github.com/repos/{REPO}/releases/latest"
-PAGE = f"https://github.com/{REPO}/releases/latest"
-ASSET = "KuroLadder_update.zip"
-ALLOWED_HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/", "https://release-assets.githubusercontent.com/")
+# The repository holds version.json (newest version, notes, size and checksum of the update file)
+# and the update file itself. KL_UPDATE_API points somewhere else for testing.
+BASE = f"https://raw.githubusercontent.com/{REPO}/main/"
+API = os.environ.get("KL_UPDATE_API") or BASE + "version.json"
+PAGE = f"https://github.com/{REPO}"
 # an update may only write here (never the Python runtime, never anywhere outside the app folder)
 ALLOWED_TOP = ("app/", "maps/", "README.txt", "KuroLadder.bat", "KuroLadder (show errors).bat")
 
@@ -37,7 +39,7 @@ def vtuple(v):
 
 
 def _get(url, timeout=10):
-    req = urllib.request.Request(url, headers={"User-Agent": "KuroLadder/" + VERSION, "Accept": "application/vnd.github+json"})
+    req = urllib.request.Request(url, headers={"User-Agent": "KuroLadder/" + VERSION, "Cache-Control": "no-cache"})
     return urllib.request.urlopen(req, timeout=timeout)
 
 
@@ -50,15 +52,14 @@ def check(force=False):
     try:
         with _get(API) as r:
             rel = json.loads(r.read().decode("utf-8"))
-        tag = rel.get("tag_name") or ""
-        asset = next((a for a in rel.get("assets", []) if a.get("name") == ASSET), None)
-        url = asset.get("browser_download_url") if asset else None
-        test = os.environ.get("KL_UPDATE_API")
-        ok_url = bool(url) and (url.startswith(ALLOWED_HOSTS) or (test and url.startswith(test.rsplit("/", 1)[0])))
+        tag = str(rel.get("version") or "")
+        name = str(rel.get("file") or "")
+        ok_name = bool(name) and ".." not in name and not name.startswith("/") and ":" not in name
+        url = API.rsplit("/", 1)[0] + "/" + name if ok_name else None
         with _lock:
-            STATE.update(latest=tag.lstrip("vV"), notes=(rel.get("body") or "").strip()[:1500], error=None,
-                         size=(asset or {}).get("size", 0), url=url if ok_url else None,
-                         available=bool(tag) and vtuple(tag) > vtuple(VERSION) and ok_url)
+            STATE.update(latest=tag.lstrip("vV"), notes=str(rel.get("notes") or "").strip()[:1500], error=None,
+                         size=int(rel.get("size") or 0), url=url, sha256=str(rel.get("sha256") or "").lower(),
+                         available=bool(tag) and vtuple(tag) > vtuple(VERSION) and bool(url))
     except Exception as e:
         with _lock:
             STATE.update(error=str(e)[:200])
@@ -84,6 +85,8 @@ def apply(restart=True):
             data = r.read()
         if len(data) < 1000 or len(data) > 400 * 1024 * 1024:
             raise ValueError("The update file looks wrong (size).")
+        if not st.get("sha256") or hashlib.sha256(data).hexdigest() != st["sha256"]:
+            raise ValueError("The update file does not match its checksum. Try again in a few minutes.")
         z = zipfile.ZipFile(io.BytesIO(data))
         if z.testzip() is not None:
             raise ValueError("The update file is damaged. Try again.")
