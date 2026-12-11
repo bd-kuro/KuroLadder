@@ -55,11 +55,12 @@ const playerK = provisionalK;      // a human's games move them exactly as far a
 const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 
 // ---- how a human's MMR moves (the app has the same rules in core.py: human_delta)
-// Placement games are worth up to 400 (about 200 against an equal opponent). After that every game
+// Placement games are worth 300 to 500 each: 400 against an equal opponent, more for an upset, never
+// less than 300. After that every game
 // moves you at least 50 when the opponent is within two ranks (Gold 1 to Gold 3 is two ranks) and at
 // least 25 when they are further away, and a streak of three or more in either direction makes each
 // game count for more: +15% a game, up to +60%.
-const PLACEMENT_K = 400, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
+const PLACEMENT_MIN = 300, PLACEMENT_MAX = 500, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
 const LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];      // Korea's league lines, Bronze floor to Masters 1 top
 function tierIndex(mmr) {
   for (let i = 0; i < 6; i++) {
@@ -71,8 +72,12 @@ function tierIndex(mmr) {
 const streakMult = (n) => (n >= 3 ? Math.min(1.6, 1 + 0.15 * (n - 2)) : 1);
 function humanDelta(p, oppMmr, won, seasonNo) {
   const placement = p.placements_left > 0;
-  const k = placement ? PLACEMENT_K : playerK(p.s_wins + p.s_losses, seasonNo);
-  const raw = Math.abs(k * ((won ? 1 : 0) - expected(p.mmr, oppMmr)));
+  const surprise = Math.abs((won ? 1 : 0) - expected(p.mmr, oppMmr));      // 0 = as expected, 1 = a huge upset
+  if (placement) {
+    const mag = PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise;
+    return won ? mag : -mag;
+  }
+  const raw = playerK(p.s_wins + p.s_losses, seasonNo) * surprise;
   let mag = Math.max(raw, Math.abs(tierIndex(p.mmr) - tierIndex(oppMmr)) <= 2 ? MIN_NEAR : MIN_FAR);
   if (!placement) {
     const run = won ? (p.streak > 0 ? p.streak + 1 : 1) : (p.streak < 0 ? -p.streak + 1 : 1);

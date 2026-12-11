@@ -633,7 +633,7 @@ function showOnboarding() {
       <label class="field">Your name<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>`;
     $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
-      <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth up to 400 MMR each, so your results alone decide where you land. League lines are Korea's, so a league here is a little harder to reach than at home.</p>
+      <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. League lines are Korea's, so a league here is a little harder to reach than at home.</p>
       <label class="field">Which server do you usually play on?<div class="seg" id="oregion">${Object.entries(RNAME).map(([k, n]) => `<button class="${region === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
     if ($("#oback")) $("#oback").onclick = async () => { try { await api("mode", { online: false }); } catch (e) { toast(e.message); } location.reload(); };

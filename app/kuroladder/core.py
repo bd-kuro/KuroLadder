@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -130,7 +130,7 @@ def rating_delta(r_me: float, r_opp: float, won: float, k: float) -> float:
 
 
 # ---- how YOUR MMR moves (the shared ladder's service has the same rules: humanDelta in index.js)
-PLACEMENT_K = 400.0       # a placement game is worth up to 400: about 200 against an equal opponent
+PLACEMENT_MIN, PLACEMENT_MAX = 300.0, 500.0     # a placement game: 400 against an equal opponent, never under 300
 MIN_NEAR = 50.0           # every game moves you at least this much when the opponent is within two ranks
 MIN_FAR = 25.0            # ...and at least this much when they are further away
 _TIER_LINES = [BRONZE_FLOOR, 2080, 2600, 2960, 3400, 4680, MASTERS_TIER_TOP]
@@ -152,8 +152,11 @@ def streak_mult(run: int) -> float:
 
 def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, season_no: int, placement: bool, streak: int) -> float:
     """Your MMR change for one rated game. `streak` is your streak before this game (+wins / -losses)."""
-    k = PLACEMENT_K if placement else k_factor(games_this_season, False, season_no)
-    raw = abs(k * ((1.0 if won else 0.0) - expected(mmr, opp)))
+    surprise = abs((1.0 if won else 0.0) - expected(mmr, opp))       # 0 = as expected, 1 = a huge upset
+    if placement:
+        mag = PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise
+        return mag if won else -mag
+    raw = k_factor(games_this_season, False, season_no) * surprise
     mag = max(raw, MIN_NEAR if abs(tier_index(mmr) - tier_index(opp)) <= 2 else MIN_FAR)
     if not placement:
         run = (streak + 1 if streak > 0 else 1) if won else (-streak + 1 if streak < 0 else 1)

@@ -1,7 +1,7 @@
 {
- "version": "1.4.0",
- "notes": "Season reset: everyone, bots included, is back on the same starting MMR with five placement games. Nobody picks a starting league any more.\nPlacement games are worth up to 400 MMR each (about 200 against an equal opponent).\nAfter placements you gain and lose at the same rate as the bots. Every game moves you at least 50 MMR when your opponent is within two ranks of you, 25 when they are further away, and three or more wins or losses in a row make each game count for more (up to +60%).\nThe first day of a season is busy: bots play about two and a half times as much.\nBots notice things and change their mind more slowly the lower their rank, and misjudge fights more.\nIf a bot's game freezes on your PC the game is called off instead of counting as a win.\nDiscord: results now post a short summary of the game, and on the shared ladder your friends' results post in your channel too (turn sharing off in Settings).\nLadder: a Friends tab, and the page refreshes every 5 minutes. Friends' games show first in 'In a game right now'.",
+ "version": "1.4.1",
+ "notes": "Placement games are now worth 300 to 500 MMR each: 400 against an equal opponent, more for an upset, never less than 300.",
  "file": "update/KuroLadder_update.zip",
- "size": 403951,
- "sha256": "9e5d01ce8dd1ecd5c7714ad71889e9937327b85dd47ce8e90abb7aa4c5b54367"
+ "size": 403998,
+ "sha256": "a330f4cb8aa69c1f6c40491ff3a12644930863a327cdceaaba572b4970f80af2"
 }

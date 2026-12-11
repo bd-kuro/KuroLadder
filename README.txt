@@ -19,7 +19,7 @@ WHAT HAPPENS WHEN YOU PRESS FIND MATCH
   - Every replay is saved with its date and result. Matches > "Open the replays folder".
 
 THE LADDER
-  - Season 0: everybody, bots included, starts unranked. Five placement games, each worth up to 400
+  - Season 0: everybody, bots included, starts unranked. Five placement games, each worth 300 to 500
     MMR, then your league is simply your MMR. Cross a line and you move up or down straight away.
   - After placements a game moves you at least 50 MMR when the opponent is within two ranks of you
     (25 when they are further away). Three or more wins or losses in a row make each game count for
