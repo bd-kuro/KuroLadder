@@ -201,6 +201,36 @@ def win_diag(pid):
         return dict(error=str(e))
 
 
+def win_foreground_name():
+    """Which program has the keyboard right now ("Discord.exe: #general"), for the log: when the game
+    starts without focus this says what took it."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = _user32()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return "nothing"
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        title = ctypes.create_unicode_buffer(200)
+        ctypes.windll.user32.GetWindowTextW(hwnd, title, 200)
+        exe = ""
+        h = kernel32.OpenProcess(0x1000, False, pid.value)        # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            try:
+                buf = ctypes.create_unicode_buffer(520)
+                n = wintypes.DWORD(520)
+                if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                    exe = os.path.basename(buf.value)
+            finally:
+                kernel32.CloseHandle(h)
+        return f"{exe or pid.value}: {title.value[:60]}"
+    except Exception as e:
+        return f"unknown ({e})"
+
+
 def win_foreground_pid():
     try:
         import ctypes
@@ -327,13 +357,17 @@ async def window_keeper(bot_pid, human_pid, bot_xy):
                 fg = win_foreground_pid()
                 if not settled:
                     # Until the game has clearly got focus (or 75 s pass), keep handing it over.
+                    front = ""
                     if fg == human_pid:
                         held += 1
                     else:
                         held = 0
+                        front = win_foreground_name()
                         win_focus(human_pid)
                     d = win_diag(human_pid)
                     d["t"] = round(time.time() - t0, 1)
+                    if fg != human_pid:
+                        d["taken_by"] = front
                     if not diag or any(diag[-1].get(k) != d.get(k) for k in ("focused", "minimized", "size", "window")):
                         diag.append(d)
                         STATUS["diag"] = diag[-12:]

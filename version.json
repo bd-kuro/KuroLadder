@@ -1,7 +1,7 @@
 {
- "version": "1.4.1",
- "notes": "Placement games are now worth 300 to 500 MMR each: 400 against an equal opponent, more for an upset, never less than 300.",
+ "version": "1.4.2",
+ "notes": "When your game starts without focus, the log now records which program took it, so the cause can be found.",
  "file": "update/KuroLadder_update.zip",
- "size": 403998,
- "sha256": "a330f4cb8aa69c1f6c40491ff3a12644930863a327cdceaaba572b4970f80af2"
+ "size": 404346,
+ "sha256": "20847f2e1f3acd03e9e75e3a885c1187c5519ea17e0461bf711c5bae99b3446f"
 }
