@@ -8,9 +8,11 @@
 // once-a-minute tick only touches the handful of bots that are actually in a game or a queue.
 
 import SEED from "./seed.js";
+import SEED2 from "./seed2.js";
 
 const VERSION = 1;
 const STEP = 60, SLOT = 900, SLOTS_PER_DAY = 96, MAX_CATCHUP = 45 * 86400;
+const TARGET_BOTS = 1500, HUMAN_MAX = 7000;      // ladder size; the best a person gets (skill, not MMR: MMR has no cap)
 const K_BASE = 44, SCALE = 600, PLACEMENTS = 5, PERF_GAIN = 14, KEEP_GAMES = 160000;
 const MAPS = SEED.maps;
 const LEAGUE_GUESS = { bronze: 1500, silver: 2000, gold: 2550, platinum: 3050, diamond: 3700, masters: 4700, unsure: 2600 };
@@ -60,8 +62,13 @@ const json = (data, status = 200) => new Response(typeof data === "string" ? dat
 const fail = (status, message) => json({ error: message }, status);
 
 const run = (env, sql, ...p) => env.DB.prepare(sql).bind(...p);
-const all = async (env, sql, ...p) => (await run(env, sql, ...p).all()).results;
-const first = (env, sql, ...p) => run(env, sql, ...p).first();
+// Rows the database read and wrote, as Cloudflare bills them. Saved once a minute with the ladder's state.
+const USAGE = { r: 0, w: 0 };
+const count = (meta) => { if (meta) { USAGE.r += meta.rows_read || 0; USAGE.w += meta.rows_written || 0; } };
+const all = async (env, sql, ...p) => { const res = await run(env, sql, ...p).all(); count(res.meta); return res.results; };
+const first = async (env, sql, ...p) => (await all(env, sql, ...p))[0] ?? null;
+const batch = async (env, stmts) => { const res = await env.DB.batch(stmts); for (const r of res) count(r.meta); return res; };
+const go = async (stmt) => { const res = await stmt.run(); count(res.meta); return res; };
 
 // ------------------------------------------------------------------ database
 const SCHEMA = [
@@ -96,7 +103,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
   "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
 ];
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -106,17 +113,65 @@ async function init(env, now) {
     stmts.push(run(env, `INSERT OR IGNORE INTO bots (${cols.join(",")}) SELECT ${pick} FROM json_each(?1)`, chunk));
   }
   const t = Math.floor(now / STEP) * STEP;
-  const kv = { sim_time: t, state: "{}", season_key: seasonKey(now), season_no: 0, created: t, version: VERSION, schema: SCHEMA_VERSION };
+  const kv = { sim_time: t, state: "{}", season_key: seasonKey(now), season_no: 0, created: t, version: VERSION, schema: 2 };
   for (const [k, v] of Object.entries(kv)) {
     stmts.push(run(env, "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", k, String(v)));
   }
   stmts.push(run(env, "UPDATE bots SET joined=?1 WHERE state=0 AND joined=''", seasonKey(now)));
-  await env.DB.batch(stmts);
+  await batch(env, stmts);
 }
 
-// New tables for a database that was created by an older version of this service.
-async function upgrade(env) {
-  await env.DB.batch([...SCHEMA.map((x) => env.DB.prepare(x)), setMeta(env, "schema", SCHEMA_VERSION)]);
+// How much somebody plays, in games a day. Pro hopefuls sit for six hours and more, serious players
+// get a good session in most days, regulars play a few, casuals show up now and then. Stronger
+// players are more often the serious kind. Decided once per bot (it is a fixed function of the id),
+// after which it is theirs to change: see newDay.
+function habits(id, pot, bg) {
+  const roll = (id * 7919 + 104729) % 1000, h = ((id * 31337 + 17) % 1000) / 1000;
+  const cut = pot >= 4400 ? [400, 850, 970] : pot >= 3300 ? [180, 560, 880] : pot >= 2300 ? [70, 370, 800] : [30, 230, 680];
+  let tier = roll < cut[0] ? 3 : roll < cut[1] ? 2 : roll < cut[2] ? 1 : 0;
+  if (bg === "casual" || bg === "theory" || bg === "campaign") tier = 0;
+  if (bg === "grinder" || bg === "smurf") tier = Math.max(tier, 2);
+  const activity = tier === 3 ? 25 + 15 * h : tier === 2 ? 8 + 7 * h : tier === 1 ? 4 + 4 * h : 0.3 + 2.7 * h;
+  // most of this ladder lives in the Americas, so it has a real evening rush and real dead hours
+  const z = (id * 2713 + 59) % 100;
+  const tz = z < 18 ? -8 : z < 26 ? -7 : z < 42 ? -6 : z < 72 ? -5 : z < 80 ? -3 : z < 84 ? 0 : z < 89 ? 1 : z < 92 ? 2 : z < 95 ? 8 : z < 98 ? 9 : 10;
+  return [id, Math.round(activity * 100) / 100, tz];
+}
+
+// Bring a database made by an older version of this service up to date. Safe to run twice.
+async function upgrade(env, from, now) {
+  const stmts = SCHEMA.map((x) => env.DB.prepare(x));
+  if (from < 3) {
+    // 500 more players (1500 in all) and a bigger bench of newcomers
+    const cols = SEED2.cols;
+    const pick = cols.map((_, i) => `json_extract(value,'$[${i}]')`).join(",");
+    for (const chunk of SEED2.chunks) {
+      stmts.push(run(env, `INSERT OR IGNORE INTO bots (${cols.join(",")}) SELECT ${pick} FROM json_each(?1)`, chunk));
+    }
+    stmts.push(run(env, "UPDATE bots SET joined=(SELECT value FROM meta WHERE key='season_key') WHERE state=0 AND joined=''"));
+  }
+  await batch(env, stmts);
+  if (from < 3) {
+    const rows = await all(env, "SELECT id, pot, bg FROM bots");
+    // Everyone started at 2600 MMR, but the average player here plays like about 2900, so a bot's
+    // MMR read some 300 lower than how it actually plays. Move every bot up by the difference, once,
+    // so that "3000 MMR" means "plays like a 3000 player".
+    const gap = await first(env, "SELECT avg(skill) - avg(mmr) AS d FROM bots WHERE state=0");
+    const d = Math.round(Math.max(0, Math.min(600, Number(gap && gap.d) || 0)));
+    await batch(env, [
+      run(env, `UPDATE bots SET mmr=mmr+?1, peak=CASE WHEN peak>0 THEN peak+?1 ELSE peak END,
+          season_peak=CASE WHEN season_peak>0 THEN season_peak+?1 ELSE season_peak END
+          WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='mmr_shift')`, d),
+      run(env, "INSERT OR IGNORE INTO meta (key, value) VALUES ('mmr_shift', ?1)", String(d)),
+      run(env, `UPDATE bots SET activity=json_extract(j.value,'$[1]'), tz=json_extract(j.value,'$[2]')
+          FROM json_each(?1) AS j WHERE bots.id=json_extract(j.value,'$[0]')`, JSON.stringify(rows.map((r) => habits(r.id, r.pot, r.bg)))),
+      run(env, "INSERT OR IGNORE INTO meta (key, value) SELECT 'pot_anchor', avg(pot) FROM bots WHERE state=0"),
+      run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
+      setMeta(env, "schema", 3),
+    ]);
+  } else {
+    await go(setMeta(env, "schema", SCHEMA_VERSION));
+  }
 }
 
 async function getMeta(env, keys, now) {
@@ -131,7 +186,10 @@ async function getMeta(env, keys, now) {
     await init(env, now || Date.now() / 1000);
     rows = await all(env, sql, ...want);
   }
-  if (want !== keys && !rows.some((r) => r.key === "schema" && Number(r.value) >= SCHEMA_VERSION)) await upgrade(env);
+  if (want !== keys) {
+    const have = Number((rows.find((r) => r.key === "schema") || {}).value) || 1;
+    if (have < SCHEMA_VERSION) await upgrade(env, have, now || Date.now() / 1000);
+  }
   const out = {};
   for (const r of rows) out[r.key] = r.value;
   return out;
@@ -163,8 +221,14 @@ function duration(a, b) {
   if (styles.has("turtle") || (styles.size === 1 && styles.has("macro"))) base *= 1.35;
   return [Math.floor(clamp(base, 240, 3000)), ""];
 }
+// Every game closes some of the gap to a player's ceiling, and nudges the ceiling itself up: whoever
+// puts the hours in keeps improving. It gets slower the better they already are, and stops at the
+// best a person can be. (Each night the whole ladder is re-centred, so it is playing more than the
+// others that moves you up, and playing less that lets you slip.)
 function practice(b, won) {
-  const gap = (b.pot ?? b.skill) - b.skill;
+  if (b.pot == null) b.pot = b.skill;
+  b.pot = Math.min(HUMAN_MAX, b.pot + 0.6 * Math.max(0, 1 - b.pot / HUMAN_MAX) * (won ? 0.9 : 1.1));
+  const gap = b.pot - b.skill;
   if (gap > 0) b.skill += gap * (b.learn || 0.004) * (won ? 0.9 : 1.15);
 }
 function kFor(b, surprise, seasonNo) {
@@ -189,7 +253,7 @@ function bump(x, won, ts) {
 }
 
 const DIRTY_COLS = ["skill", "mmr", "peak", "season_peak", "wins", "losses", "s_wins", "s_losses", "streak", "last_played",
-  "perf", "last_opp", "rec"];
+  "perf", "last_opp", "rec", "pot"];
 const GAME_COLS = ["ts", "a", "b", "winner", "map", "dur", "a_mmr", "b_mmr", "delta", "note", "a_race", "b_race",
   "a_after", "b_after", "a_name", "b_name", "stats"];
 const gameInsert = (env, rows) => run(env,
@@ -197,7 +261,7 @@ const gameInsert = (env, rows) => run(env,
   JSON.stringify(rows));
 
 async function tick(env, now, maxSteps = 10) {
-  const m = await getMeta(env, ["sim_time", "state", "season_key", "season_no"], now);
+  const m = await getMeta(env, ["sim_time", "state", "season_key", "season_no", "usage"], now);
   let t = Number(m.sim_time);
   let key = m.season_key;
   let seasonNo = Number(m.season_no) || 0;
@@ -233,7 +297,7 @@ async function tick(env, now, maxSteps = 10) {
     stmts.push(setMeta(env, "sim_time", t));
     stmts.push(setMeta(env, "state", JSON.stringify({ sessions, ready, live, hist, pro_week: st.pro_week || null })));
     stmts.push(...extra);
-    await env.DB.batch(stmts);
+    await batch(env, stmts);
   };
   const apply = (w, l, wRace, lRace, ts, map, dur, note) => {
     const expW = expected(w.mmr, l.mmr);
@@ -267,7 +331,14 @@ async function tick(env, now, maxSteps = 10) {
         const aWon = Math.random() < winProb(a, b, g.ra, g.rb, g.map);
         const [w, l] = aWon ? [a, b] : [b, a];
         apply(w, l, aWon ? g.ra : g.rb, aWon ? g.rb : g.ra, g.end, g.map, g.dur, g.note);
-        for (const x of [a, b]) ready[x.id] = g.end + uniform(25, 200) + (x.streak <= -3 ? uniform(60, 400) : 0);
+        a.last_opp = b.id; b.last_opp = a.id;
+        for (const x of [a, b]) {
+          // score screen and back into the queue. On a losing streak some people walk away for a
+          // few minutes; the ones who tilt hit the button again straight away (and play worse).
+          let wait = uniform(20, 60);
+          if (x.streak <= -3) wait = x.tilt > 0.5 ? uniform(5, 20) : uniform(120, 600);
+          ready[x.id] = g.end + wait;
+        }
         finished += 1;
       }
     }
@@ -297,7 +368,7 @@ async function tick(env, now, maxSteps = 10) {
       for (const [id, activity, tz, night] of slim) {
         alive.add(id);
         if (sessions[id] !== undefined) continue;
-        const mean = 2.0 + activity * 0.35;
+        const mean = 2.0 + activity * 0.6;
         if (Math.random() < (activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
           const n = 1 + Math.floor(-Math.log(1 - Math.random()) * mean);
           const start = t + uniform(0, SLOT);
@@ -321,7 +392,6 @@ async function tick(env, now, maxSteps = 10) {
         const waited = t - Math.min(ready[a.id], ready[b.id]);
         const rematch = a.last_opp === b.id || b.last_opp === a.id;
         if (Math.abs(a.mmr - b.mmr) <= 150 + waited * 1.5 && !(rematch && waited < 600)) {
-          a.last_opp = b.id; b.last_opp = a.id; dirty.add(a.id); dirty.add(b.id);
           const [dur, note] = duration(a, b);
           live.push({ a: a.id, b: b.id, ra: raceFor(a), rb: raceFor(b), map: choice(MAPS), start: t, end: t + 20 + dur, dur, note,
             an: a.name, bn: b.name, am: isRanked(a) ? Math.round(a.mmr) : null, bm: isRanked(b) ? Math.round(b.mmr) : null });
@@ -340,6 +410,13 @@ async function tick(env, now, maxSteps = 10) {
   while (hist.length && hist[0][0] <= hour - 24) hist.shift();
   await flush();
   await buildWorld(env, t, key, seasonNo, { sessions, live, hist }, holds);
+  // Database rows used today and yesterday (UTC days, as Cloudflare counts them). One small extra
+  // write a minute, so the real numbers can be read from /health instead of guessed.
+  const today = new Date(now * 1000).toISOString().slice(0, 10);
+  const was = safeParse(m.usage);
+  const u = was.day === today ? was : { day: today, r: 0, w: 0, games: 0, prev: was.day ? { day: was.day, r: was.r, w: was.w, games: was.games } : null };
+  u.r += USAGE.r; u.w += USAGE.w + 1; u.games += finished; USAGE.r = 0; USAGE.w = 0;
+  await setMeta(env, "usage", JSON.stringify(u)).run();
   return { steps, t, finished, started, live: live.length, online: Object.keys(sessions).length, behind: Math.max(0, Math.floor((now - t) / STEP)) };
 }
 
@@ -349,14 +426,27 @@ const U = "((random()/9223372036854775807.0)+(random()/9223372036854775807.0)+(r
 const PCT = "(abs(random()) % 100000)";
 function newDay(env, t) {
   return [
+    // how far the average ceiling has drifted from where the ladder started (kept within 15 a night)
+    run(env, `INSERT INTO meta (key, value) VALUES ('pot_shift', '0') ON CONFLICT(key) DO UPDATE SET value =
+        max(-15.0, min(15.0, coalesce((SELECT CAST(value AS REAL) FROM meta WHERE key='pot_anchor'), 0) -
+        coalesce((SELECT avg(pot) FROM bots WHERE state=0), 0)))
+        WHERE EXISTS (SELECT 1 FROM meta WHERE key='pot_anchor')`),
     run(env, `UPDATE bots SET form=round(0.6*form + 45*${U}, 1),
         skill=CASE WHEN skill > pot THEN skill - (skill - pot)*0.05 ELSE skill END,
-        pot=min(6900.0, max(900.0, pot + trend + 1.5*${U})) WHERE state=0`),
+        pot=min(${HUMAN_MAX}.0, max(900.0, pot + trend + 1.5*${U} + coalesce((SELECT CAST(value AS REAL) FROM meta WHERE key='pot_shift'), 0)))
+        WHERE state=0`),
     run(env, `UPDATE bots SET trend=CASE abs(random()) % 5 WHEN 3 THEN round(1.0 + (abs(random()) % 4000)/1000.0, 2)
         WHEN 4 THEN round(-4.0 + (abs(random()) % 3000)/1000.0, 2) ELSE 0.0 END WHERE state=0 AND ${PCT} < 1500`),
-    run(env, `UPDATE bots SET activity=round(min(26.0, max(0.2, activity * CASE abs(random()) % 4 WHEN 0 THEN 0.5 WHEN 1 THEN 0.7
-        WHEN 2 THEN 1.4 ELSE 2.0 END)), 2) WHERE state=0 AND ${PCT} < 1000`),
-    run(env, `UPDATE bots SET pot=min(6900.0, pot + 300 + (abs(random()) % 700)), learn=max(learn, 0.01), arc='rising'
+    // how much people play wanders a little...
+    run(env, `UPDATE bots SET activity=round(min(45.0, max(0.2, activity * CASE abs(random()) % 4 WHEN 0 THEN 0.75 WHEN 1 THEN 0.9
+        WHEN 2 THEN 1.15 ELSE 1.35 END)), 2) WHERE state=0 AND ${PCT} < 4000`),
+    // ...and now and then somebody changes their mind: decides to take it seriously, goes all in, or eases off
+    run(env, `UPDATE bots SET activity=round(8.0 + (abs(random()) % 700)/100.0, 2), learn=max(learn, 0.008), arc='rising'
+        WHERE state=0 AND activity < 8 AND ${PCT} < 300`),
+    run(env, `UPDATE bots SET activity=round(25.0 + (abs(random()) % 1500)/100.0, 2), learn=max(learn, 0.01), arc='rising'
+        WHERE state=0 AND activity >= 8 AND activity < 25 AND ${PCT} < 150`),
+    run(env, `UPDATE bots SET activity=round(max(0.3, activity*0.35), 2) WHERE state=0 AND activity >= 8 AND ${PCT} < 300`),
+    run(env, `UPDATE bots SET pot=min(${HUMAN_MAX}.0, pot + 300 + (abs(random()) % 700)), learn=max(learn, 0.01), arc='rising'
         WHERE state=0 AND ${PCT} < CASE WHEN activity > 6 THEN 375 ELSE 250 END`),
     run(env, `UPDATE bots SET pot=max(900.0, pot - 250 - (abs(random()) % 450)), activity=round(max(0.3, activity*0.6), 2), arc='falling'
         WHERE state=0 AND ${PCT} < 180`),
@@ -380,7 +470,7 @@ function newSeason(env, key, seasonNo, busy) {
     run(env, `UPDATE bots SET state=1 WHERE state=0 AND mmr < 5000 AND abs(random()) % 100 < 3
         AND id NOT IN (SELECT value FROM json_each(?1))`, JSON.stringify(busy)),
     run(env, `UPDATE bots SET state=0, joined=?1 WHERE id IN (SELECT id FROM bots WHERE state=2 ORDER BY id
-        LIMIT max(0, 1000 - (SELECT COUNT(*) FROM bots WHERE state=0)))`, key),
+        LIMIT max(0, ${TARGET_BOTS} - (SELECT COUNT(*) FROM bots WHERE state=0)))`, key),
     setMeta(env, "season_key", key),
     setMeta(env, "season_no", seasonNo),
     run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
@@ -433,7 +523,7 @@ async function runProCup(env, t, key, week) {
 async function proView(env, now) {
   const m = await getMeta(env, ["season_key"], now);
   const key = m.season_key;
-  const [evs, pts] = await env.DB.batch([
+  const [evs, pts] = await batch(env, [
     run(env, "SELECT id, name, ts, state FROM pro_events WHERE season=? ORDER BY ts DESC LIMIT 8", key),
     run(env, "SELECT pp.player_id, pp.points, pp.events, pp.titles, p.name, p.race, p.mmr FROM pro_points pp JOIN players p ON p.id=pp.player_id WHERE pp.season=? AND p.banned=0", key),
   ]);
@@ -472,7 +562,7 @@ async function trophy(env, p, body, now) {
         ON CONFLICT(player_id, season) DO UPDATE SET points=points+?3, events=events+1, titles=titles+?4`,
       p.id, m.season_key, PRO_PLACES[place], place === "Champion" ? 1 : 0));
   }
-  await env.DB.batch(stmts);
+  await batch(env, stmts);
   return json({ ok: true, trophies: tr });
 }
 
@@ -535,7 +625,7 @@ async function friendGame(env, p, body, now) {
   const upd = (x) => run(env, `UPDATE players SET mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?, best_streak=?,
       placements_left=?, ranked=?, rec=? WHERE id=?`, x.mmr, x.peak, x.season_peak, x.wins, x.losses, x.s_wins, x.s_losses, x.streak,
     x.best_streak, x.placements_left, x.ranked, JSON.stringify(x.rec), x.id);
-  await env.DB.batch([
+  await batch(env, [
     upd(w), upd(l),
     gameInsert(env, [[now, -w.id, -l.id, -w.id, info.map, info.dur, r1(before[w.id]), r1(before[l.id]), r1(dw), "friend game",
       raceOf(w), raceOf(l), r1(w.mmr), r1(l.mmr), w.name, l.name, null]]),
@@ -547,7 +637,7 @@ async function friendGame(env, p, body, now) {
 
 // What every app shows on its home page, built once a minute so reading it costs one row.
 async function buildWorld(env, t, key, seasonNo, st, holds) {
-  const [feed, humans] = await env.DB.batch([
+  const [feed, humans] = await batch(env, [
     run(env, "SELECT ts,a,b,winner,map,dur,delta,note,a_race,b_race,a_after,b_after,a_name,b_name FROM games ORDER BY id DESC LIMIT 14"),
     run(env, "SELECT id,name,race,mmr,ranked,status,last_seen FROM players WHERE last_seen > ?1 AND banned=0 ORDER BY last_seen DESC LIMIT 50", t - 150),
   ]);
@@ -559,7 +649,7 @@ async function buildWorld(env, t, key, seasonNo, st, holds) {
     games_day: st.hist.reduce((s, h) => s + h[1], 0), live, feed: feed.results,
     humans: humans.results.map((h) => ({ id: h.id, name: h.name, race: h.race, mmr: h.ranked ? Math.round(h.mmr) : null, status: safeParse(h.status) })),
   };
-  await setMeta(env, "world", JSON.stringify(world)).run();
+  await go(setMeta(env, "world", JSON.stringify(world)));
 }
 const safeParse = (s) => { try { return JSON.parse(s || "{}"); } catch { return {}; } };
 
@@ -621,7 +711,7 @@ async function ping(env, p, body, now) {
         FROM friends f JOIN players p ON p.id=f.friend_id WHERE f.player_id=?1 AND p.banned=0`, p.id),
     run(env, "SELECT bot_id, created, info FROM holds WHERE player_id=?1", p.id),
   ];
-  const res = await env.DB.batch([...reads, ...writes]);
+  const res = await batch(env, [...reads, ...writes]);
   const world = res[0].results[0] ? res[0].results[0].value : "null";
   const friends = res[1].results.map((f) => ({ ...f, mmr: f.ranked ? Math.round(f.mmr) : null, ranked: !!f.ranked,
     status: safeParse(f.status), online: now - f.last_seen < 150 }));
@@ -638,7 +728,7 @@ async function queue(env, p, body, now) {
   const online = new Set(Object.keys(st.sessions || {}).map(Number));
   const exclude = new Set([...(body.exclude || []).map(Number), ...safeParse(p.last_opps).slice(-6)]);
   const EST = "(min(1.0,(s_wins+s_losses)/20.0)*mmr + (1-min(1.0,(s_wins+s_losses)/20.0))*skill)";
-  const [cands, held] = await env.DB.batch([
+  const [cands, held] = await batch(env, [
     run(env, `SELECT *, ${EST} AS est FROM bots WHERE state=0 ORDER BY abs(${EST} - ?1) LIMIT 80`, p.mmr),
     run(env, "SELECT bot_id FROM holds WHERE until > ?1 AND player_id != ?2", now, p.id),
   ]);
@@ -659,7 +749,7 @@ async function queue(env, p, body, now) {
     if (r < 0.07) luck -= uniform(200, 450); else if (r > 0.955) luck += uniform(120, 260);
     const level = Math.round(clamp(b.skill + b.form + luck + (b.streak < 0 ? -Math.min(-b.streak, 5) * 14 * b.tilt : 0), 1200, 6500));
     const info = { mode: body.mode === "unranked" ? "unranked" : "ranked", level, bot_race: raceFor(b), bot_name: b.name };
-    const res = await env.DB.batch([
+    const res = await batch(env, [
       run(env, "DELETE FROM holds WHERE player_id=?1", p.id),
       run(env, "INSERT OR IGNORE INTO holds (bot_id, player_id, created, until, info) VALUES (?,?,?,?,?)", b.id, p.id, now, now + 5400, JSON.stringify(info)),
     ]);
@@ -683,13 +773,13 @@ async function result(env, p, body, now) {
   // a real game cannot be shorter than the time since the opponent was found
   const minGame = Number(env.MIN_GAME_S ?? 45);
   if (outcome === "void" || info.mode !== "ranked" || now - hold.created < minGame || dur > now - hold.created + 120 + (minGame ? 0 : 1e6)) {
-    await env.DB.batch([release, idle]);
+    await batch(env, [release, idle]);
     return json({ counted: false, me: mine(p) });
   }
   const m = await getMeta(env, ["season_no"], now);
   const seasonNo = Number(m.season_no) || 0;
   const b = await first(env, "SELECT * FROM bots WHERE id=?", hold.bot_id);
-  if (!b) { await env.DB.batch([release, idle]); return json({ counted: false, me: mine(p) }); }
+  if (!b) { await batch(env, [release, idle]); return json({ counted: false, me: mine(p) }); }
   const won = outcome === "win";
   const map = MAPS.includes(body.map) ? body.map : String(body.map || "").slice(0, 40);
   const myRace = RACES.includes(body.my_race) ? body.my_race : (RACES.includes(p.race) ? p.race : "terran");
@@ -710,14 +800,14 @@ async function result(env, p, body, now) {
   addRecord(b, !won, myRace, map);
   practice(b, !won);
   const stats = body.stats ? JSON.stringify(body.stats).slice(0, 6000) : null;
-  await env.DB.batch([
+  await batch(env, [
     run(env, `UPDATE players SET mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?, best_streak=?,
         placements_left=?, ranked=?, last_opps=?, rec=?, status='{}', last_seen=? WHERE id=?`,
       p.mmr, p.peak, p.season_peak, p.wins, p.losses, p.s_wins, p.s_losses, p.streak, p.best_streak, p.placements_left,
       p.ranked, JSON.stringify(opps), JSON.stringify(p.rec), now, p.id),
-    run(env, `UPDATE bots SET skill=?, mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?,
+    run(env, `UPDATE bots SET skill=?, pot=?, mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?,
         last_played=?, rec=? WHERE id=?`,
-      b.skill, b.mmr, b.peak, b.season_peak, b.wins, b.losses, b.s_wins, b.s_losses, b.streak, now, JSON.stringify(b.rec), b.id),
+      b.skill, b.pot, b.mmr, b.peak, b.season_peak, b.wins, b.losses, b.s_wins, b.s_losses, b.streak, now, JSON.stringify(b.rec), b.id),
     gameInsert(env, [[now, -p.id, b.id, won ? -p.id : b.id, map, dur, r1(before), r1(bBefore), r1(delta), String(body.note || "").slice(0, 40),
       myRace, info.bot_race, r1(p.mmr), r1(b.mmr), p.name, b.name, stats]]),
     release,
@@ -753,9 +843,9 @@ async function roster(env, now) {
   const m = await getMeta(env, ["roster"], now).catch(() => ({}));
   if (m.roster) {
     const at = Number(m.roster.slice(6, m.roster.indexOf(",")));
-    if (now - at < 60) return json(m.roster);
+    if (now - at < 120) return json(m.roster);
   }
-  const [bots, humans] = await env.DB.batch([
+  const [bots, humans] = await batch(env, [
     run(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
         round(season_peak),style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt)) AS j FROM bots WHERE state=0`),
     run(env, `SELECT json_group_array(json_array(-id,name,race,country,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
@@ -786,11 +876,11 @@ async function friend(env, p, body, now) {
   if (!other) return fail(404, "No player has that friend code.");
   if (other.id === p.id) return fail(400, "That is your own code.");
   if (body.remove) {
-    await env.DB.batch([run(env, "DELETE FROM friends WHERE player_id=?1 AND friend_id=?2", p.id, other.id),
+    await batch(env, [run(env, "DELETE FROM friends WHERE player_id=?1 AND friend_id=?2", p.id, other.id),
       run(env, "DELETE FROM friends WHERE player_id=?2 AND friend_id=?1", p.id, other.id)]);
     return json({ ok: true, removed: other.name });
   }
-  await env.DB.batch([run(env, "INSERT OR IGNORE INTO friends (player_id, friend_id, added) VALUES (?,?,?)", p.id, other.id, now),
+  await batch(env, [run(env, "INSERT OR IGNORE INTO friends (player_id, friend_id, added) VALUES (?,?,?)", p.id, other.id, now),
     run(env, "INSERT OR IGNORE INTO friends (player_id, friend_id, added) VALUES (?,?,?)", other.id, p.id, now)]);
   return json({ ok: true, added: other.name });
 }
@@ -809,9 +899,13 @@ export default {
       if (req.method === "GET") {
         if (path === "/") return json({ name: "KuroLadder shared ladder", version: VERSION });
         if (path === "/health") {
-          const m = await getMeta(env, ["sim_time", "season_key", "season_no", "created"], now);
+          const m = await getMeta(env, ["sim_time", "season_key", "season_no", "created", "state", "usage"], now);
+          const st = safeParse(m.state);
           return json({ ok: true, version: VERSION, sim_time: Number(m.sim_time), behind_minutes: Math.floor((now - Number(m.sim_time)) / 60),
-            season: m.season_key, season_no: Number(m.season_no), created: Number(m.created) });
+            season: m.season_key, season_no: Number(m.season_no), created: Number(m.created),
+            online: Object.keys(st.sessions || {}).length, in_game: (st.live || []).length * 2,
+            // database rows the ladder itself used, per UTC day (free plan: 5,000,000 read, 100,000 written)
+            usage: safeParse(m.usage) });
         }
         if (path === "/world") { const m = await getMeta(env, ["world"], now); return json(m.world || "null"); }
         if (path === "/ladder") return await ladder(env, now);

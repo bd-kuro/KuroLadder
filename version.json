@@ -1,7 +1,7 @@
 {
- "version": "1.2.2",
- "notes": "- Fixed: the taskbar pin turning back into the browser's after an update or reload",
+ "version": "1.2.3",
+ "notes": "- Shared ladder grew to 1,500 bots\n- Bots now play like real people: pro hopefuls grind for hours, casuals show up now and then, and anyone can change their mind\n- Playing is what makes a bot better, with no fixed ceiling short of what a person can do",
  "file": "update/KuroLadder_update.zip",
- "size": 360971,
- "sha256": "2a66d404d29fc71471b583254c8eab16db11b26c5b7edb2d67e93c5f1ecd0804"
+ "size": 360978,
+ "sha256": "7f660d28826c7e38d419e88ebd06b475b2c35d9bdf95298e26c55988d5976b68"
 }

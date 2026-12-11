@@ -533,7 +533,7 @@ async function pageSettings() {
   $("#page").innerHTML = `<h1>Settings</h1><p class="sub">KuroLadder ${esc(u.current || st.version)}. ${u.available ? "" : u.latest ? "You have the newest version." : "Could not check for updates (offline?)."} <a class="link" id="chk">Check for updates</a></p>${updateBanner()}
     <div class="panel mb" style="border-color:var(--violet)"><div class="row spread wrap"><div style="flex:1;min-width:300px"><h2>${st.shared.on ? "You are on the shared ladder" : "Shared ladder (play on one ladder with friends)"}</h2>
         <p class="muted small" style="margin:0">${st.shared.on ? `Bots, standings and friends come from the online ladder${st.shared.code ? `. Your friend code is <b class="num" style="color:var(--violet2);letter-spacing:2px">${esc(st.shared.code)}</b>` : ""}. ${st.shared.humans} real player${st.shared.humans === 1 ? "" : "s"} so far. Your private ladder is saved separately and waits for you.`
-          : "Everyone who turns this on plays the same 1,000 bots on one ladder, sees the same standings, and can add each other with friend codes to see rank, live games and profiles. Needs internet. Your private ladder keeps its own save, so you can switch back any time. Tournaments stay on the private ladder for now."}</p></div>
+          : "Everyone who turns this on plays the same 1,500 bots on one ladder, sees the same standings, and can add each other with friend codes to see rank, live games and profiles. Needs internet. Your private ladder keeps its own save, so you can switch back any time."}</p></div>
         <button class="btn ${st.shared.on ? "" : "red"}" id="modeswitch">${st.shared.on ? "Switch to my private ladder" : "Switch to the shared ladder"}</button></div></div>
     <div class="grid g2e"><div class="panel"><h2>You</h2>
         <label class="field">Name shown in games<input type="text" id="name" maxlength="16" value="${esc(p.name)}" ${st.shared.on ? 'disabled title="Names are fixed on the shared ladder"' : ""}></label>
@@ -604,7 +604,7 @@ function showOnboarding() {
   const draw = () => {
     const shared = S.state && S.state.shared && S.state.shared.on;
     const typed = $("#oname") ? $("#oname").value : (shared && S.state.player.name !== "Player" ? S.state.player.name : "");
-    const head = shared ? `<h1>Join the shared ladder</h1><p class="muted">One ladder for you and your friends: the same 1,000 bots, the same standings, and you can see each other's rank and games. It has its own save, so your private ladder is untouched.</p>
+    const head = shared ? `<h1>Join the shared ladder</h1><p class="muted">One ladder for you and your friends: the same 1,500 bots, the same standings, and you can see each other's rank and games. It has its own save, so your private ladder is untouched.</p>
       <label class="field">Your name on the shared ladder<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>
       <p class="small muted" style="margin-top:-6px">Everyone on the shared ladder sees this name, and it can't be changed later.</p>`
       : `<h1>Welcome to KuroLadder</h1><p class="muted">A private ranked ladder against 1,000 bots that play, tilt and type like people. Season 0 starts now and everybody is unranked.</p>

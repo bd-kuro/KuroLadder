@@ -435,7 +435,8 @@ class OnlineLadder(Ladder):
                 joined=who.get("joined", ""), retired=retired,
                 background=("A real player" + (" and your friend" if base.get("friend") else "")) if human else roster.BACKGROUND_BLURB.get(who.get("bg"), ""),
                 arc=who.get("arc") or None,
-                activity="" if human or not b else ("Plays a lot" if b["activity"] > 9 else "Plays most days" if b["activity"] > 3 else "Plays now and then"),
+                activity="" if human or not b else ("Trying to go pro: plays for hours every day" if b["activity"] >= 25 else "Takes it seriously: plays a lot" if b["activity"] >= 8
+                                                         else "Plays most days" if b["activity"] >= 4 else "Plays now and then"),
                 fav_map="" if human or not b else MAP_NAMES.get(b["fav_map"], b["fav_map"]), met=met,
                 league_name=(league_label(base["mmr"], out["league"] == "grandmaster") if ranked else "Unranked"),
                 total=len(self.sim.standings()) + 1, human=human, trophies=(rec.get("trophies") or {}) if human else {})
