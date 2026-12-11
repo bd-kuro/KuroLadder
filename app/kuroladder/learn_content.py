@@ -43,14 +43,15 @@ PATCH_CHANGES = {
         "Planetary Fortress armor is 2 (was 3).",
     ],
     "protoss": [
-        "**Shield Battery Overcharge no longer exists.** The Nexus has Energy Recharge instead: 50 energy, gives 50 energy "
-        "back to a battery or unit near the Nexus, 45 second cooldown. Wherever the old notes said save energy for "
-        "Overcharge, save 50 Nexus energy for Energy Recharge on your batteries instead.",
+        "**Shield Battery Overcharge no longer exists.** The Nexus has Energy Recharge instead: it gives 50 energy to a "
+        "battery or unit near the Nexus, on a 45 second cooldown. Wherever the old notes said save energy for "
+        "Overcharge, keep Nexus energy ready for Energy Recharge on your batteries instead.",
         "Shield Batteries are tougher (200 shields / 200 HP).",
-        "Immortals are cheaper (250/100) but shoot a little slower. Colossi have fewer shields and more HP (100/250).",
+        "Immortals are cheaper (250/100). Colossi have fewer shields and more HP (100/250).",
         "Disruptor shots do 100 damage (+100 vs shields) with a slightly bigger radius, so they no longer one-shot "
         "most bio or Zerg units. Expect to need two hits or a follow-up.",
-        "Psionic Storm got stronger (more total damage, bigger radius, slightly shorter cast range).",
+        "Psionic Storm now does 110 damage over 6 seconds (was 80 over 3) in a bigger radius, with 1 less cast range. "
+        "It hits a wider area for longer, but units that walk out early take less.",
         "Stalkers build faster from a Gateway (27 s) and Observers build faster.",
     ],
     "zerg": [
@@ -641,7 +642,7 @@ BUILDS = {
                                 ["Gateway", 19, "2nd Gateway"], ["CyberneticsCore", 20, "Cybernetics Core"], ["Pylon", 21, "2nd Pylon"],
                                 ["Nexus", None, "Nexus"], ["RoboticsFacility", None, "Robotics Facility"]],
                          bench=[],
-                         notes=["**Patch:** keep 50 Nexus energy for Energy Recharge on the battery (Battery Overcharge is gone).",
+                         notes=["**Patch:** keep Nexus energy ready for Energy Recharge on the battery (Battery Overcharge is gone).",
                                 "Against a 1-gate expand (Masters+): block their natural with a probe, then a pylon; if they still expand, drop your Nexus right after your 2 Stalkers and prioritise probes. Against their usual Stargate, go Twilight for Blink and a 3rd."],
                          source="Protoss sessions 4–6 (Diamond to GM)"),
     "p_pvz_block": dict(race="protoss", vs=["z"], name="PvZ: Pylon block and double Adept", stage="p4",
@@ -863,7 +864,7 @@ ANSWERS = {
     "t_storm": dict(race="terran", vs="p", title="High Templar with Storm", tell="Templar Archives, High Templar in their army.",
                     do=["Pre-spread your army and try to EMP the Templar.", "Stutter-step a small group in as bait.",
                         "Once the storms are used, keep attacking steadily so they never get energy back.",
-                        "**Patch:** Storm is stronger now (more damage, bigger radius), so spreading matters even more."], style=None),
+                        "**Patch:** Storm covers a bigger area and lasts twice as long now, so spread wider and move out of it fast; the damage comes more slowly than it used to."], style=None),
     "t_phoenixcolo": dict(race="terran", vs="p", title="Phoenix–Colossus", tell="Very fast Robo plus Stargate (Robo before 3:30 after the Stargate).",
                           do=["Hidden 3rd Command Center. Factory: Widow Mine, Cyclone, Tech Lab, then tanks. Starport: 1–2 Vikings, then Vikings non-stop with 2 Medivacs.",
                               "A Cyclone, a Viking and Marines in the main; 6 Marines and a mine in the natural mineral line.",
@@ -914,7 +915,7 @@ ANSWERS = {
     "p_2gaszealot": dict(race="protoss", vs="p", title="2-gas Chargelot all-in", tell="Charge early, many Gateways.",
                          do=["Wall or semi-wall to buy time; extra Shield Batteries; as many units as you can.",
                              "Chrono the Robos hard: one Colossus changes everything against Zealots.",
-                             "**Patch:** save 50 Nexus energy for Energy Recharge on your batteries (it replaced Battery Overcharge).",
+                             "**Patch:** keep Nexus energy ready for Energy Recharge on your batteries (it replaced Battery Overcharge).",
                              "Hold-position probes can body-block Zealots."], style="allin"),
     "p_mutas": dict(race="protoss", vs="z", title="Mutalisks", tell="A Spire behind their bases (check at 6:00 with the Observer).",
                     do=["2 Stargates into Phoenix, a Shield Battery in each base. Scouting the Spire at half done is enough time: double chrono gets about 4 Phoenix out, which beat 8 Mutalisks.",

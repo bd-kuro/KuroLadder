@@ -16,6 +16,7 @@ const TARGET_BOTS = 1500, HUMAN_MAX = 7000;      // ladder size; the best a pers
 const K_BASE = 44, SCALE = 600, PLACEMENTS = 5, PERF_GAIN = 14, KEEP_GAMES = 160000;
 const MAPS = SEED.maps;
 const LEAGUE_GUESS = { bronze: 1500, silver: 2000, gold: 2550, platinum: 3050, diamond: 3700, masters: 4700, unsure: 2600 };
+const GM_FLOOR = 5300;      // same line as the app: nobody is Grandmaster below this (Korea's scale)
 const RACES = ["terran", "zerg", "protoss"];
 const HOUR_CURVE = (() => {
   const h = [0.45, 0.30, 0.20, 0.14, 0.12, 0.14, 0.22, 0.38, 0.55, 0.70, 0.82, 0.95,
@@ -502,7 +503,7 @@ function proWeek(t) {
   return d.toISOString().slice(0, 10);
 }
 async function runProCup(env, t, key, week) {
-  const top = await all(env, `SELECT ${SIM_FIELDS} FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS} AND mmr>=5000 ORDER BY mmr DESC LIMIT 16`);
+  const top = await all(env, `SELECT ${SIM_FIELDS} FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS} AND mmr>=${GM_FLOOR} ORDER BY mmr DESC LIMIT 16`);
   if (top.length < 16) return false;
   const entrants = top.map((b, i) => ({ pid: b.id, name: b.name, race: b.race, mmr: Math.round(b.mmr), seed: i + 1 }));
   const bracket = [[]];
@@ -562,7 +563,7 @@ async function trophy(env, p, body, now) {
   if (!kind || !(place in PRO_PLACES)) return fail(400, "Unknown tournament result.");
   const rec = safeParse(p.rec);
   if (now - (rec.trophy_at || 0) < 240) return fail(429, "That was too quick after your last tournament.");
-  if (kind === "pro" && !(p.ranked && p.mmr >= 5000)) return fail(403, "Pro Cups are for Grandmasters.");
+  if (kind === "pro" && !(p.ranked && p.mmr >= GM_FLOOR)) return fail(403, "Pro Cups are for Grandmasters.");
   const tr = (rec.trophies ||= {});
   tr[`${kind}:${place}`] = (tr[`${kind}:${place}`] || 0) + 1;
   rec.trophy_at = now;

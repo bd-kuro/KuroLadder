@@ -1,7 +1,7 @@
 {
- "version": "1.3.1",
- "notes": "One ladder, Korean scale: league lines now match Korea's server (Silver 2080, Gold 2600, Platinum 2960, Diamond 3400, Masters 4680). Your MMR doesn't change, but leagues are a bit harder to reach, so you may show a tier lower than before.\nRegions: pick the server you usually play on (Americas, Europe or Korea) in Settings. Everyone stays on the same ladder; the ladder can be filtered by region and every player shows their server.\nBots play on the server their hours fit.",
+ "version": "1.3.2",
+ "notes": "Learn tab: corrected three patch notes (Psionic Storm is 110 damage over 6 seconds, Energy Recharge wording, Immortal).\nPro Cups on the shared ladder now use the same Grandmaster line as the app (5300 MMR).",
  "file": "update/KuroLadder_update.zip",
- "size": 398503,
- "sha256": "bb11ac0f81db824c1b187c5e3d026b05536a5dd33daf18da4ef47398b563c00f"
+ "size": 398568,
+ "sha256": "ac632dc60283951b8eea6f246797873d76472b81d0c2b5fe7f718cd674336843"
 }
