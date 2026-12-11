@@ -12,7 +12,7 @@ import json
 import random
 import time
 
-from .core import GM_FLOOR, GM_SIZE, season_bounds
+from .core import PRO_MIN_LADDER, lines, season_bounds
 
 FORMATS = {
     "cup": dict(name="Kuro Cup", size=8, bo=[1, 1, 1]),
@@ -219,7 +219,7 @@ class Events:
         rng = random.Random()
         bots = [b for b in self.sim.bots.values() if not b.get("human")]      # other real players are never drafted in
         if kind == "pro":
-            top = [b for b in self.sim.standings()[:GM_SIZE] if b["mmr"] >= GM_FLOOR and not b.get("human")][:32]
+            top = [b for b in self.sim.standings()[:max(lines()["gm_n"], size)] if not b.get("human")][:32]
             if len(top) < size - 1:
                 raise ValueError("There are not enough Grandmasters yet for a Pro Cup.")
             picks = top[:10] + rng.sample(top[10:], size - 1 - 10) if len(top) > size - 1 else top[:size - 1]
@@ -254,8 +254,8 @@ class Events:
                 when = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 20, 0, 0, 0, 0, -1))
                 name = f"Pro Cup Week {week}"
                 if when <= now and name not in have:
-                    # the pro circuit only exists once there are 16 Grandmasters to play in it
-                    top = [b for b in self.sim.standings()[:GM_SIZE] if b["mmr"] >= GM_FLOOR][:16]
+                    # the pro circuit starts once the ladder has taken shape: the 16 best play it
+                    top = self.sim.standings()[:16] if lines()["n"] >= PRO_MIN_LADDER else []
                     if len(top) == 16:
                         st = new_state("pro", [entrant(b, 0) for b in top])
                         progress(st, self.sim, when)

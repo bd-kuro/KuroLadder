@@ -1,7 +1,7 @@
 {
- "version": "1.5.0",
- "notes": "Bots now have a hidden skill rating, separate from MMR. It decides how they play; MMR is only the visible number.\nSkill is unlocked by playing: most bots need an act or two to get near their ceiling, a few prodigies are much faster. Nothing is handed out for having a high MMR.\nLearning goes up and down: every bot has its own rhythm of dips while it reworks something, then comes out ahead. Bots also have bad weeks (and the odd hot one), lose skill on long losing streaks, and get rusty after three days away.\nActs and episodes: an act is a calendar month and ends in a soft reset (every MMR a quarter of the way back to the start, five small placement games). Every third act opens a new episode with a hard reset.\nSeason wording in the app is now acts. This is Episode 1, Act 1.",
+ "version": "1.5.1",
+ "notes": "Bot MMR now moves on results only, the same as yours. Nothing ties it to how well a bot plays.\nLeagues are shares of the ladder instead of fixed MMR numbers: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The lines move with the ladder and are worked out again every hour.\nGrandmaster is the top 50 whatever their MMR, so there are Grandmasters from day one and the bar rises as everyone improves.\nThe weekly Pro Cup between the 16 best bots starts as soon as 300 players are ranked.\nAbout one bot search in four now goes wide, so you will see some lopsided bot games in the live list.",
  "file": "update/KuroLadder_update.zip",
- "size": 407669,
- "sha256": "38a7bbad45454f229806b328b804b12031140fde2d3a05db05f59331e16096b2"
+ "size": 409100,
+ "sha256": "507d275267e76e8ecbe7879263dcd97e9a2f2e071cdf18433ff38ff36bb6d15f"
 }

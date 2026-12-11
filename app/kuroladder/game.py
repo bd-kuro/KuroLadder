@@ -12,7 +12,7 @@ import time
 from . import events as ev
 from . import replay as replay_mod
 from . import learn, roster, winutil
-from .core import (START_MMR, BRONZE_FLOOR, GM_FLOOR, GM_SIZE, MASTERS_TIER_TOP, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
+from .core import (START_MMR, GM_SIZE, is_gm, lines_from, set_lines, sr_offset, lines as league_lines, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act)
 from .sim import Sim
@@ -256,7 +256,7 @@ class Ladder:
         if p.get("ranked"):
             rank = self.sim.rank_of(p["mmr"])
             cut = self.sim.gm_cut()
-            gm = rank <= GM_SIZE and p["mmr"] >= GM_FLOOR
+            gm = is_gm(rank)
             key, tier = league_of(p["mmr"], gm)
             out.update(mmr=round(p["mmr"]), peak=round(p.get("peak", p["mmr"])), season_peak=round(p.get("season_peak", p["mmr"])),
                        rank=rank, total=len(self.sim.standings()) + 1, league=key, tier=tier, league_name=league_label(p["mmr"], gm),
@@ -271,17 +271,25 @@ class Ladder:
         if gm:
             return cut, None
         key, tier = league_of(mmr)
-        for k, _, lo, hi in LEAGUES:
-            if k == key:
-                if k == "masters":
-                    step = (MASTERS_TIER_TOP - lo) / 3.0
-                    lo3 = lo + (3 - tier) * step
-                    return lo3, (lo3 + step) if tier > 1 else max(cut, lo3 + step)
-                if k == "bronze":
-                    lo = BRONZE_FLOOR
-                span = (hi - lo) / 3.0
-                return lo + (3 - tier) * span, lo + (4 - tier) * span
-        return 0, None
+        ln = league_lines()["lines"]
+        i = [k for k, _, _, _ in LEAGUES].index(key)
+        lo, step = ln[i], (ln[i + 1] - ln[i]) / 3.0
+        lo3 = lo + (3 - tier) * step
+        return lo3, lo3 + step
+
+    def refresh_lines(self, force=False):
+        """Private ladder: work the league lines out again from the standings (hourly; the shared
+        ladder sends its own)."""
+        now = time.time()
+        if self.online or (not force and now - getattr(self, "_lines_at", 0) < 3600):
+            return
+        self._lines_at = now
+        p = self.player()
+        rows = self.sim.standings()
+        mmrs = sorted([b["mmr"] for b in rows] + ([p["mmr"]] if p.get("ranked") else []), reverse=True)
+        d = lines_from(mmrs)
+        d["offset"] = round(sum(b["mmr"] - strength(b) for b in rows) / len(rows)) if len(rows) >= 20 else 0
+        set_lines(d)
 
     # ------------------------------------------------------------------ time
     def tick(self, force=False):
@@ -292,6 +300,7 @@ class Ladder:
                 return 0
             self.last_tick = now
             n = self.sim.advance(now, on_month=self.on_month)
+            self.refresh_lines()
             cur = season_bounds(now)[0]
             if self.store.get("season") != cur:
                 self.on_month(self.store.get("season"), cur, now)
@@ -315,7 +324,7 @@ class Ladder:
                                games=p["s_wins"] + p["s_losses"])
                 if p.get("ranked"):
                     rank = self.sim.rank_of(p["mmr"])
-                    gm = rank <= GM_SIZE and p["mmr"] >= GM_FLOOR
+                    gm = is_gm(rank)
                     summary.update(mmr=round(p["mmr"]), rank=rank, league=league_label(p["mmr"], gm),
                                    league_key=league_of(p["mmr"], gm)[0], wins=p["s_wins"], losses=p["s_losses"],
                                    peak=round(p.get("season_peak", p["mmr"])))
@@ -346,7 +355,7 @@ class Ladder:
     # ------------------------------------------------------------------ ladder views
     def row(self, b, rank=None):
         ranked = bool(b.get("is_player")) or self.sim.is_ranked(b)
-        gm = bool(rank and rank <= GM_SIZE and b["mmr"] >= GM_FLOOR)
+        gm = bool(rank and is_gm(rank))
         key, tier = league_of(b["mmr"], gm) if ranked else ("unranked", 0)
         games = b["s_wins"] + b["s_losses"]
         live = self.sim.in_game(b["id"]) if b["id"] else None
@@ -565,7 +574,7 @@ class Ladder:
             self.poll()
             pv = self.player_view()
             return dict(
-                version=VERSION, player=pv, season=self.season_view(), settings=self.settings(),
+                version=VERSION, player=pv, season=self.season_view(), lines=league_lines(), settings=self.settings(),
                 ladder_size=len(self.sim.bots), shared=self.online_view(), **self.world_counts(),
                 current=self.current_view(), event=self.event_brief(), recent=self.matches(limit=6)["rows"],
                 sc2=self.sc2_status(), feed=self.feed(), live=self.live_view(),
@@ -592,7 +601,7 @@ class Ladder:
         if b.get("est_exact") is not None:       # the shared ladder already worked it out for this game
             return float(b["est_exact"])
         w = min(1.0, (b["s_wins"] + b["s_losses"]) / 20.0)
-        return w * b["mmr"] + (1 - w) * strength(b)
+        return w * b["mmr"] + (1 - w) * (strength(b) + sr_offset())
 
     def pick_opponent(self, p, exclude=()):
         mmr = p["mmr"]
@@ -631,7 +640,7 @@ class Ladder:
     def opp_card(self, b, level=None):
         ranked = self.sim.is_ranked(b)
         rank = self.sim.rank_of(b["mmr"]) if ranked else None
-        gm = bool(rank and rank <= GM_SIZE and b["mmr"] >= GM_FLOOR)
+        gm = bool(rank and is_gm(rank))
         met = self.store.q("SELECT outcome FROM matches WHERE opp_id=? AND outcome IN ('win','loss')", (b["id"],))
         card = dict(id=b["id"], name=b["name"], clan=b.get("clan", ""), country=b.get("country", ""), race=b["race"],
                     mmr=round(b["mmr"]) if ranked else None, real_mmr=b["mmr"], rank=rank, ranked=ranked,
@@ -1008,7 +1017,7 @@ class Ladder:
                 except Exception:
                     pass
             rank_after = self.sim.rank_of(p["mmr"]) if p.get("ranked") else None
-            gm = bool(rank_after and rank_after <= GM_SIZE and p["mmr"] >= GM_FLOOR)
+            gm = bool(rank_after and is_gm(rank_after))
             score["rating"] = dict(before=round(before), after=round(p["mmr"]), delta=round(delta, 1), placement=bool(placement),
                                    placements_left=p.get("placements_left", 0), ranked=p.get("ranked", False),
                                    league=league_label(p["mmr"], gm) if p.get("ranked") else None,
@@ -1545,7 +1554,7 @@ class Ladder:
         if rated:
             f["rating"] = max(800.0, f["rating"] + K_BASE * ((0.0 if won else 1.0) - expected(f["rating"], before)))
         rank_after = self.sim.rank_of(p["mmr"]) if p.get("ranked") else None
-        gm = bool(rank_after and rank_after <= GM_SIZE and p["mmr"] >= GM_FLOOR)
+        gm = bool(rank_after and is_gm(rank_after))
         score["rating"] = dict(before=round(before), after=round(p["mmr"]), delta=round(delta, 1), friend=True, rated=rated,
                                placement=bool(placement), placements_left=p.get("placements_left", 0), ranked=p.get("ranked", False),
                                league=league_label(p["mmr"], gm) if p.get("ranked") else None,

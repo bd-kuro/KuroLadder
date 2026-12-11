@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -25,10 +25,65 @@ LEAGUES = [
     ("diamond", "Diamond", 3400, 4680),
     ("masters", "Masters", 4680, 99999),
 ]
-BRONZE_FLOOR = 1323     # Bronze 3 starts here; everything below is Bronze 3 too
-GM_SIZE = 50          # Grandmaster = the top 50 MMRs on the ladder (must be Masters MMR)
-GM_FLOOR = 5300          # nobody is Grandmaster below this, however empty the top is
-MASTERS_TIER_TOP = 5437     # for splitting Masters into 3 tiers (Korea's Masters 1 top)
+# ---- leagues are shares of the ladder, not fixed MMR numbers (same rule as the service: linesFrom).
+# Rank is relative: the best of a young, weak ladder are still its Grandmasters, and the same league
+# takes more skill a few acts later. Counting down from the top of everyone who has finished
+# placements: Masters is the top 11% (the best 50 of them are Grandmaster), then Diamond 21%,
+# Platinum 15%, Gold 15%, Silver 18%, and Bronze the last 20%. Those are the shares Korea's league
+# lines give on this ladder once it has grown up. Until 20 players are ranked the old fixed lines
+# (the numbers above) stand in. LEAGUES is kept up to date in place by set_lines().
+DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437]     # Bronze floor, Silver, Gold, Platinum, Diamond, Masters, Masters 1 top
+LEAGUE_CUM = [0.80, 0.62, 0.47, 0.32, 0.11]                     # share of the ladder at or above Silver ... Masters
+GM_SIZE = 50
+LINES_MIN_PLAYERS = 20
+PRO_MIN_LADDER = 300          # Pro Cups start once this many players are ranked
+_L = dict(lines=list(DEFAULT_LINES), gm_n=0, gm_cut=None, n=0, offset=0.0)
+
+
+def _jsround(x: float) -> int:
+    return int(math.floor(x + 0.5))
+
+
+def lines_from(mmrs_desc) -> dict:
+    """League lines for a ladder, given every ranked MMR sorted best first."""
+    n = len(mmrs_desc)
+    if n < LINES_MIN_PLAYERS:
+        return dict(lines=list(DEFAULT_LINES), gm_n=0, gm_cut=None, n=n)
+    lines = [mmrs_desc[n - 1]]
+    for share in LEAGUE_CUM:
+        lines.append(mmrs_desc[max(1, _jsround(n * share)) - 1])
+    gm_n = min(GM_SIZE, max(1, _jsround(n / 30.0)))
+    lines.append(mmrs_desc[gm_n - 1])
+    for i in range(1, len(lines)):
+        lines[i] = max(lines[i], lines[i - 1] + 1)
+    return dict(lines=[_jsround(v * 10) / 10.0 for v in lines], gm_n=gm_n, gm_cut=_jsround(mmrs_desc[gm_n - 1] * 10) / 10.0, n=n)
+
+
+def set_lines(d):
+    """Use these league lines from now on (from the shared ladder, or worked out for the private one)."""
+    if not d or not isinstance(d.get("lines"), (list, tuple)) or len(d["lines"]) != 7:
+        return
+    _L.update(lines=[float(v) for v in d["lines"]], gm_n=int(d.get("gm_n") or 0), gm_cut=d.get("gm_cut"), n=int(d.get("n") or 0),
+              offset=float(d.get("offset") or 0.0))
+    ln = _L["lines"]
+    for i, (key, name, _, _) in enumerate(list(LEAGUES)):
+        LEAGUES[i] = (key, name, 0 if i == 0 else ln[i], ln[i + 1] if i < 5 else 99999)
+
+
+def lines() -> dict:
+    return dict(_L, lines=list(_L["lines"]))
+
+
+def is_gm(rank) -> bool:
+    """Grandmaster is the top 50 of the ladder (fewer while the ladder is still filling up)."""
+    return bool(rank) and rank <= _L["gm_n"]
+
+
+def sr_offset() -> float:
+    """Average of (MMR - skill rating) over ranked bots: turns a skill rating into "about what MMR"."""
+    return _L["offset"]
+
+
 REGIONS = ["NA", "EU", "KR"]
 REGION_NAMES = {"NA": "Americas", "EU": "Europe", "KR": "Korea"}
 
@@ -116,18 +171,14 @@ def provisional_k(games_this_season: int, season_no: int = 0) -> float:
 
 def league_of(mmr: float, gm: bool = False):
     """(league key, tier 1-3 or 0 for GM) for an MMR. gm=True when this entry is in the top 50."""
-    if gm and mmr >= GM_FLOOR:
+    if gm:
         return "grandmaster", 0
-    for key, _, lo, hi in LEAGUES:
-        if mmr < hi:
-            top = hi if key != "masters" else MASTERS_TIER_TOP
-            span = (top - lo) / 3.0
-            if key == "bronze":
-                lo, span = BRONZE_FLOOR, (hi - BRONZE_FLOOR) / 3.0
-            pos = (mmr - lo) / span
-            tier = 3 if pos < 1 else (2 if pos < 2 else 1)
-            return key, tier
-    return "masters", 1
+    ln = _L["lines"]
+    for i in range(6):
+        lo, hi = ln[i], ln[i + 1]
+        if mmr < ln[i + 1] or i == 5:
+            pos = (mmr - lo) / ((hi - lo) / 3.0)
+            return LEAGUES[i][0], 3 if pos < 1 else (2 if pos < 2 else 1)
 
 
 def league_label(mmr: float, gm: bool = False) -> str:
@@ -153,17 +204,17 @@ def rating_delta(r_me: float, r_opp: float, won: float, k: float) -> float:
 PLACEMENT_MIN, PLACEMENT_MAX = 300.0, 500.0     # a placement game: 400 against an equal opponent, never under 300
 MIN_NEAR = 50.0           # every game moves you at least this much when the opponent is within two ranks
 MIN_FAR = 25.0            # ...and at least this much when they are further away
-_TIER_LINES = [BRONZE_FLOOR, 2080, 2600, 2960, 3400, 4680, MASTERS_TIER_TOP]
 
 
 def tier_index(mmr: float) -> int:
     """Ranks counted from the bottom: Bronze 3 = 0, Bronze 2 = 1 ... Masters 1 = 17, then on up."""
+    ln = _L["lines"]
     for i in range(6):
-        lo, hi = _TIER_LINES[i], _TIER_LINES[i + 1]
+        lo, hi = ln[i], ln[i + 1]
         if mmr < hi:
             return i * 3 + int(clamp(math.floor((mmr - lo) / ((hi - lo) / 3.0)), 0, 2))
     # above Masters 1 the steps carry on at the same width, so "two ranks apart" still means something up there
-    return 18 + int(math.floor((mmr - _TIER_LINES[6]) / ((_TIER_LINES[6] - _TIER_LINES[5]) / 3.0)))
+    return 18 + int(math.floor((mmr - ln[6]) / ((ln[6] - ln[5]) / 3.0)))
 
 
 def streak_mult(run: int) -> float:

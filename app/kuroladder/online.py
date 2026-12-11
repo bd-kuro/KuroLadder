@@ -19,7 +19,7 @@ from . import events as ev
 from . import replay as replay_mod
 from . import roster
 from . import winutil
-from .core import (GM_FLOOR, GM_SIZE, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
+from .core import (is_gm, set_lines, lines as league_lines, START_MMR, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
                    season_name, REGIONS, hard_act)
 from .game import Ladder, match_summary, post_webhook
 from .sim import Sim
@@ -156,6 +156,7 @@ class MirrorSim:
     def load_world(self, world, now=None):
         now = now or time.time()
         self.season_no = int((world.get("season") or {}).get("no") or 0)
+        set_lines(world.get("lines"))
         sessions = {}
         live = []
         for g in world.get("live") or []:
@@ -200,9 +201,10 @@ class MirrorSim:
 
     def gm_cut(self, player=None):
         rows = self.standings(player)
-        if len(rows) < GM_SIZE:
-            return float(GM_FLOOR)
-        return max(float(GM_FLOOR), rows[GM_SIZE - 1]["mmr"])
+        n = league_lines()["gm_n"]
+        if n and len(rows) >= n:
+            return rows[n - 1]["mmr"]
+        return rows[0]["mmr"] if rows else float(START_MMR)
 
     def rank_of(self, mmr):
         rows = self.standings(None)
@@ -684,7 +686,7 @@ class OnlineLadder(Ladder):
                 ranked = bool(f.get("ranked"))
                 mmr = f.get("mmr")
                 rank = self.sim.rank_of(mmr) if ranked and mmr else None
-                gm = bool(rank and rank <= GM_SIZE and mmr >= GM_FLOOR)
+                gm = bool(rank and is_gm(rank))
                 st = f.get("status") or {}
                 out.append(dict(id=-int(f["id"]), name=f["name"], race=f["race"], code=f["code"], ranked=ranked, mmr=mmr, rank=rank,
                                 league=league_of(mmr, gm)[0] if ranked else "unranked", tier=league_of(mmr, gm)[1] if ranked else 0,
@@ -821,7 +823,7 @@ class OnlineLadder(Ladder):
             except Exception:
                 score = {}
             rank_after = self.sim.rank_of(p["mmr"]) if p.get("ranked") else None
-            gm = bool(rank_after and rank_after <= GM_SIZE and p["mmr"] >= GM_FLOOR)
+            gm = bool(rank_after and is_gm(rank_after))
             delta = float(r.get("delta") or 0)
             placement = 1 if r.get("placement") else 0
             score["rating"] = dict(before=round(before), after=round(p["mmr"]), delta=round(delta, 1), friend=True, rated=True,

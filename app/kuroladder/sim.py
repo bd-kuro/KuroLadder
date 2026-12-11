@@ -13,11 +13,12 @@ import math
 import random
 import time
 
-from .core import (BOT_MMR_MAX, GM_FLOOR, GM_SIZE, K_BASE, MAPS, PLACEMENTS, RATING_SCALE, START_MMR, clamp, expected,
+from .core import (BOT_MMR_MAX, K_BASE, MAPS, PLACEMENTS, RATING_SCALE, START_MMR, clamp, expected,
                    SOFT_PULL, hard_act, provisional_k, season_bounds, strength)
 from . import core, roster
 
-CALIBRATE = 0.04                # how much of the gap between a bot's MMR and its level closes each game
+BOT_K = 2.3                     # bots take bigger steps than the base (about 50 for an even game, your minimum)
+WIDE_SHARE, WIDE_SPREAD, WIDE_REACH = 0.25, 600.0, 1500.0      # one search in four goes wide (see matchmake)
 SLUMP_FROM, SLUMP_LOSS = 4, 10.0
 RUST_AFTER_DAYS, RUST_PER_NIGHT, RUST_FLOOR = 3, 0.004, 0.85
 STEP = 60                       # matchmaking runs once per simulated minute
@@ -130,11 +131,12 @@ class Sim:
         self._rank_cache = None
 
     def gm_cut(self, player=None):
-        """MMR needed for Grandmaster right now: top 50, and at least the GM floor."""
+        """MMR of the last Grandmaster right now (Grandmaster is the top 50 of the ladder)."""
         rows = self.standings(player)
-        if len(rows) < GM_SIZE:
-            return float(GM_FLOOR)
-        return max(float(GM_FLOOR), rows[GM_SIZE - 1]["mmr"])
+        n = core.lines()["gm_n"]
+        if n and len(rows) >= n:
+            return rows[n - 1]["mmr"]
+        return rows[0]["mmr"] if rows else float(START_MMR)
 
     def rank_of(self, mmr):
         rows = self.standings(None)
@@ -212,16 +214,14 @@ class Sim:
             b["skill"] = max(900.0, b["skill"] - SLUMP_LOSS * (b.get("tilt") or 0.0))
 
     def delta(self, b, opp_mmr, won):
-        """A bot's MMR change: the plain step, the same size as yours, plus a small pull toward the
-        level it really plays at, so MMR follows skill in days instead of months. No placements,
-        minimums or streak bonus (same as the shared ladder's service: botDelta)."""
-        k = provisional_k(b["s_wins"] + b["s_losses"], self.season_no)
-        step = k * ((1.0 if won else 0.0) - expected(b["mmr"], opp_mmr))
-        return step + CALIBRATE * (strength(b) - (b["mmr"] + step))
+        """A bot's MMR change: results only (same as the shared ladder's service: botDelta). A plain
+        step, no placements, minimums or streak bonus, and no reference to how well the bot plays."""
+        k = BOT_K * provisional_k(b["s_wins"] + b["s_losses"], self.season_no)
+        return k * ((1.0 if won else 0.0) - expected(b["mmr"], opp_mmr))
 
     def apply(self, w, l, w_race, l_race, ts, game_map, dur, note, record=True):
         """Rate a finished game between two bots."""
-        # see delta(): the plain step plus a small pull toward the level the bot really plays at
+        # see delta(): results only
         w_before, l_before = w["mmr"], l["mmr"]
         w["mmr"] = min(BOT_MMR_MAX, w["mmr"] + self.delta(w, l_before, True))
         l["mmr"] = max(600.0, l["mmr"] + self.delta(l, w_before, False))
@@ -307,13 +307,24 @@ class Sim:
         if len(queue) < 2:
             return 0
         r = self.rng
-        queue.sort(key=lambda b: b["mmr"] + r.gauss(0, 40))
+        # Most games are between neighbours on the ladder; one search in four goes wide, the way a real
+        # queue does when nobody close is around. Those games are what lets results alone sort the
+        # whole ladder: with only neighbour games MMR takes months to spread out.
+        wide, keys = set(), {}
+        for b in queue:
+            if r.random() < WIDE_SHARE:
+                wide.add(b["id"])
+                keys[b["id"]] = b["mmr"] + r.gauss(0, WIDE_SPREAD)
+            else:
+                keys[b["id"]] = b["mmr"] + r.gauss(0, 40)
+        queue.sort(key=lambda b: keys[b["id"]])
         n, i = 0, 0
         while i < len(queue) - 1:
             a, b = queue[i], queue[i + 1]
             waited = ts - min(self.ready[a["id"]], self.ready[b["id"]])
             rematch = a["x"].get("last") == b["id"] or b["x"].get("last") == a["id"]
-            if abs(a["mmr"] - b["mmr"]) <= 150 + waited * 1.5 and not (rematch and waited < 600):
+            reach = WIDE_REACH if (a["id"] in wide or b["id"] in wide) else 150 + waited * 1.5
+            if abs(a["mmr"] - b["mmr"]) <= reach and not (rematch and waited < 600):
                 a["x"]["last"], b["x"]["last"] = b["id"], a["id"]
                 dur, note = self.duration(a, b)
                 game = dict(a=a["id"], b=b["id"], ra=self.race_for(a), rb=self.race_for(b), map=r.choice(MAPS),

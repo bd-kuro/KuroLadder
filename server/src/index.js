@@ -16,7 +16,6 @@ const TARGET_BOTS = 1500, HUMAN_MAX = 7000;      // ladder size; the best a pers
 const K_BASE = 44, SCALE = 600, PLACEMENTS = 5, KEEP_GAMES = 160000;
 const MAPS = SEED.maps;
 const LEAGUE_GUESS = { bronze: 1500, silver: 2000, gold: 2550, platinum: 3050, diamond: 3700, masters: 4700, unsure: 2600 };
-const GM_FLOOR = 5300;      // same line as the app: nobody is Grandmaster below this (Korea's scale)
 const RACES = ["terran", "zerg", "protoss"];
 const HOUR_CURVE = (() => {
   const h = [0.45, 0.30, 0.20, 0.14, 0.12, 0.14, 0.22, 0.38, 0.55, 0.70, 0.82, 0.95,
@@ -67,7 +66,45 @@ const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 // least 25 when they are further away (except a win over someone far below you), and a streak of three or more in either direction makes each
 // game count for more: +15% a game, up to +60%.
 const PLACEMENT_MIN = 300, PLACEMENT_MAX = 500, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
-const LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];      // Korea's league lines, Bronze floor to Masters 1 top
+// ---- leagues are shares of the ladder, not fixed MMR numbers. Rank is relative: the best of a young,
+// weak ladder are still its Grandmasters, and the same league takes more skill a few acts later.
+// Counting down from the top of everyone who has finished placements: Masters is the top 11% (the
+// best 50 of them are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18% and Bronze
+// the last 20%. Those are the shares Korea's league lines give on this ladder once it has grown up.
+// The lines are worked out again every hour (every 15 minutes on the first day of an act). Until 20
+// players are ranked the old fixed lines stand in. Same rule in the app: core.lines_from.
+const DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];
+const LEAGUE_CUM = [0.80, 0.62, 0.47, 0.32, 0.11];      // share of the ladder at or above Silver, Gold, Platinum, Diamond, Masters
+const GM_SIZE = 50, LINES_MIN_PLAYERS = 20;
+function linesFrom(mmrsDesc) {
+  const n = mmrsDesc.length;
+  if (n < LINES_MIN_PLAYERS) return { lines: DEFAULT_LINES.slice(), gm_n: 0, gm_cut: null, n };
+  const lines = [mmrsDesc[n - 1]];
+  for (const share of LEAGUE_CUM) lines.push(mmrsDesc[Math.max(1, Math.round(n * share)) - 1]);
+  const gmN = Math.min(GM_SIZE, Math.max(1, Math.round(n / 30)));
+  lines.push(mmrsDesc[gmN - 1]);
+  for (let i = 1; i < lines.length; i++) lines[i] = Math.max(lines[i], lines[i - 1] + 1);
+  return { lines: lines.map((v) => Math.round(v * 10) / 10), gm_n: gmN, gm_cut: Math.round(mmrsDesc[gmN - 1] * 10) / 10, n };
+}
+let LINES = DEFAULT_LINES.slice(), GM_N = 0, GM_CUT = null, LINES_N = 0;
+let SR_OFFSET = 0;              // average of (MMR - skill rating) over ranked bots: turns a skill rating into "about what MMR"
+function useLines(raw) {
+  const d = typeof raw === "string" ? safeParse(raw) : raw;
+  if (!d || !Array.isArray(d.lines) || d.lines.length !== 7) return;
+  LINES = d.lines; GM_N = d.gm_n || 0; GM_CUT = d.gm_cut == null ? null : d.gm_cut; LINES_N = d.n || 0; SR_OFFSET = Number(d.offset) || 0;
+}
+async function refreshLines(env, t) {
+  const [bots, humans] = await batch(env, [
+    run(env, `SELECT id, mmr, skill, wins, losses, tilt FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}`),
+    run(env, "SELECT mmr FROM players WHERE ranked=1 AND banned=0"),
+  ]);
+  const d = linesFrom([...bots.results, ...humans.results].map((r) => r.mmr).sort((a, b) => b - a));
+  const nb = bots.results.length;
+  d.offset = nb >= LINES_MIN_PLAYERS ? Math.round(bots.results.reduce((sum, b) => sum + b.mmr - strength(b), 0) / nb) : 0;
+  d.at = t;
+  useLines(d);
+  await go(setMeta(env, "lines", JSON.stringify(d)));
+}
 function tierIndex(mmr) {
   for (let i = 0; i < 6; i++) {
     const lo = LINES[i], hi = LINES[i + 1];
@@ -154,7 +191,7 @@ function strength(b) {
   return Math.max(600, s - learningDip(b.id, b.wins + b.losses) + weekSwing(b.id, b.tilt, CLOCK));
 }
 // How strong a bot is for YOUR game: what it will actually play at while it is new, its MMR once settled.
-const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * strength(b); };
+const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * (strength(b) + SR_OFFSET); };
 const seasonKey = (ts) => new Date(ts * 1000).toISOString().slice(0, 7);
 function seasonEnd(ts) {
   const d = new Date(ts * 1000);
@@ -336,7 +373,8 @@ async function upgrade(env, from, now) {
 }
 
 async function getMeta(env, keys, now) {
-  const want = keys.includes("sim_time") && !keys.includes("schema") ? [...keys, "schema", "start_mmr"] : keys;
+  // the league lines and the starting MMR ride along with every read: whoever is about to rate a game needs them
+  const want = [...new Set([...keys, ...(keys.includes("sim_time") && !keys.includes("schema") ? ["schema"] : []), "start_mmr", "lines"])];
   const sql = `SELECT key, value FROM meta WHERE key IN (${want.map(() => "?").join(",")})`;
   let rows;
   try {
@@ -358,6 +396,7 @@ async function getMeta(env, keys, now) {
   for (const r of rows) out[r.key] = r.value;
   if (Number(out.start_mmr) > 0) UNLOCK_BASE = Number(out.start_mmr);
   if (now) CLOCK = now;
+  if (out.lines) useLines(out.lines);
   return out;
 }
 const setMeta = (env, k, v) => run(env, "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2", k, String(v));
@@ -401,19 +440,16 @@ function practice(b, won) {
   if (!won && b.streak <= -SLUMP_FROM) b.skill = Math.max(900, b.skill - SLUMP_LOSS * (b.tilt || 0));
 }
 const SLUMP_FROM = 4, SLUMP_LOSS = 10;
+const WIDE_SHARE = 0.25, WIDE_SPREAD = 600, WIDE_REACH = 1500;
+const BOT_K = 2.3;              // bots take bigger steps than the base (about 50 for an even game, your minimum)
 // rust: after three days without a game a bot loses 0.4% of its skill a night, down to 15% off its ceiling
 const RUST_AFTER_DAYS = 3, RUST_PER_NIGHT = 0.004, RUST_FLOOR = 0.85;
-// A bot's MMR change: the plain step, the same size as yours, plus a small pull (4% a game) toward
-// the level it really plays at. No placements, minimums or streak bonus. Why the pull: bots are only
-// ever matched with bots of about the same MMR, and on a ladder like that the plain step alone takes
-// months to spread out (tested: after five weeks the best bot sat 1,100 MMR under its level and the
-// worst 700 over). Every boost tried instead (bigger steps for whoever keeps winning, big placements,
-// minimum gains) stretched the ladder the other way. With the pull, a bot's MMR is its level give or
-// take about 100, and it lags a little while the bot is still improving.
-const CALIBRATE = 0.04;
+// A bot's MMR change: results only. The plain step, the same size as yours, with no placements,
+// minimums or streak bonus, and no reference at all to how well the bot plays. MMR is a rank among
+// whoever is on the ladder right now, not a measure of skill: the best of a weak ladder are still at
+// the top of it, and the same MMR takes more skill a few acts later.
 function botDelta(b, oppMmr, won, seasonNo) {
-  const step = provisionalK(b.s_wins + b.s_losses, seasonNo) * ((won ? 1 : 0) - expected(b.mmr, oppMmr));
-  return step + CALIBRATE * (strength(b) - (b.mmr + step));
+  return BOT_K * provisionalK(b.s_wins + b.s_losses, seasonNo) * ((won ? 1 : 0) - expected(b.mmr, oppMmr));
 }
 function addRecord(x, won, oppRace, map) {
   const rec = typeof x.rec === "string" ? (x.rec = JSON.parse(x.rec || "{}")) : (x.rec ||= {});
@@ -473,7 +509,7 @@ async function tick(env, now, maxSteps = 10) {
     }
     if (games.length) { stmts.push(gameInsert(env, games)); games = []; }
     stmts.push(setMeta(env, "sim_time", t));
-    stmts.push(setMeta(env, "state", JSON.stringify({ sessions, ready, live, hist, pro_week: st.pro_week || null })));
+    stmts.push(setMeta(env, "state", JSON.stringify({ sessions, ready, live, hist, pro_week: st.pro_week || null, lines_at: st.lines_at || 0 })));
     stmts.push(...extra);
     await batch(env, stmts);
   };
@@ -527,12 +563,18 @@ async function tick(env, now, maxSteps = 10) {
       if (k2 !== key) {
         await flush(newSeason(env, k2, seasonNo + 1, [...busy, ...holds], t));
         key = k2; seasonNo += 1; seasonStart = t; cache.clear();
+        st.lines_at = 0;
       }
       const d2 = Math.floor((t + 4 * 3600) / 86400);
       if (d2 !== day) {
         day = d2;
         await flush(newDay(env, t));
         cache.clear();
+      }
+      if (!st.lines_at || t - st.lines_at >= (t - seasonStart < 86400 ? SLOT : 3600) - 1) {
+        st.lines_at = t;
+        await flush();
+        await refreshLines(env, t);
       }
       const wk = proWeek(t);
       if (wk && st.pro_week !== wk) {
@@ -563,13 +605,22 @@ async function tick(env, now, maxSteps = 10) {
     const ids = Object.keys(ready).map(Number).filter((i) => ready[i] <= t && sessions[i] !== undefined && !busy.has(i) && !holds.has(i));
     if (ids.length >= 2) {
       await need(ids);
-      const queue = ids.map((i) => cache.get(i)).filter(Boolean).map((b) => [b.mmr + gauss(0, 40), b]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+      // Most games are between neighbours on the ladder. About one search in six goes wide, the way a
+      // real queue does when nobody close is around. Those games are what lets results alone sort
+      // the whole ladder: with only neighbour games the top and the bottom never meet, even at
+      // one remove, and MMR takes months to spread out to match how people play.
+      const wide = new Set();
+      const queue = ids.map((i) => cache.get(i)).filter(Boolean).map((b) => {
+        if (Math.random() < WIDE_SHARE) { wide.add(b.id); return [b.mmr + gauss(0, WIDE_SPREAD), b]; }
+        return [b.mmr + gauss(0, 40), b];
+      }).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
       let i = 0;
       while (i < queue.length - 1) {
         const a = queue[i], b = queue[i + 1];
         const waited = t - Math.min(ready[a.id], ready[b.id]);
         const rematch = a.last_opp === b.id || b.last_opp === a.id;
-        if (Math.abs(a.mmr - b.mmr) <= 150 + waited * 1.5 && !(rematch && waited < 600)) {
+        const reach = wide.has(a.id) || wide.has(b.id) ? WIDE_REACH : 150 + waited * 1.5;
+        if (Math.abs(a.mmr - b.mmr) <= reach && !(rematch && waited < 600)) {
           const [dur, note] = duration(a, b);
           live.push({ a: a.id, b: b.id, ra: raceFor(a), rb: raceFor(b), map: choice(MAPS), start: t, end: t + 20 + dur, dur, note,
             an: a.name, bn: b.name, am: isRanked(a) ? Math.round(a.mmr) : null, bm: isRanked(b) ? Math.round(b.mmr) : null });
@@ -667,6 +718,7 @@ function newSeason(env, key, seasonNo, busy, t) {
 // One Pro Cup is played out between the top 16 Grandmaster bots every Saturday at 20:00 UTC, once
 // there are 16 of them. Humans who are Grandmaster enter Pro Cup Opens from their own app and
 // report where they finished; both feed the same standings.
+const PRO_MIN_LADDER = 300;
 const PRO_SEEDS = [0, 15, 7, 8, 3, 12, 4, 11, 1, 14, 6, 9, 2, 13, 5, 10];
 const PRO_BO = [3, 3, 3, 5];
 const PRO_POINTS = [5, 15, 35, 60, 100];
@@ -677,7 +729,9 @@ function proWeek(t) {
   return d.toISOString().slice(0, 10);
 }
 async function runProCup(env, t, key, week) {
-  const top = await all(env, `SELECT ${SIM_FIELDS} FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS} AND mmr>=${GM_FLOOR} ORDER BY mmr DESC LIMIT 16`);
+  // the 16 best bots, once the ladder has taken shape (300 ranked)
+  if (LINES_N < PRO_MIN_LADDER) return false;
+  const top = await all(env, `SELECT ${SIM_FIELDS} FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS} ORDER BY mmr DESC LIMIT 16`);
   if (top.length < 16) return false;
   const entrants = top.map((b, i) => ({ pid: b.id, name: b.name, race: b.race, mmr: Math.round(b.mmr), seed: i + 1 }));
   const bracket = [[]];
@@ -737,7 +791,8 @@ async function trophy(env, p, body, now) {
   if (!kind || !(place in PRO_PLACES)) return fail(400, "Unknown tournament result.");
   const rec = safeParse(p.rec);
   if (now - (rec.trophy_at || 0) < 240) return fail(429, "That was too quick after your last tournament.");
-  if (kind === "pro" && !(p.ranked && p.mmr >= GM_FLOOR)) return fail(403, "Pro Cups are for Grandmasters.");
+  if (kind === "pro") await getMeta(env, ["season_key"], now);
+  if (kind === "pro" && !(p.ranked && GM_N > 0 && p.mmr >= GM_CUT)) return fail(403, "Pro Cups are for Grandmasters.");
   const tr = (rec.trophies ||= {});
   tr[`${kind}:${place}`] = (tr[`${kind}:${place}`] || 0) + 1;
   rec.trophy_at = now;
@@ -831,6 +886,7 @@ async function buildWorld(env, t, key, seasonNo, st, holds) {
     .map((g) => ({ a: g.a, b: g.b, an: g.an, bn: g.bn, ra: g.ra, rb: g.rb, am: g.am, bm: g.bm, map: g.map, start: g.start }));
   const world = {
     t, version: VERSION, season: { key, no: seasonNo, ends: seasonEnd(t) },
+    lines: { lines: LINES, gm_n: GM_N, gm_cut: GM_CUT, n: LINES_N, offset: SR_OFFSET },
     online: Object.keys(st.sessions).length, in_game: st.live.length * 2 + holds.size,
     games_day: st.hist.reduce((s, h) => s + h[1], 0), live, feed: feed.results,
     humans: humans.results.map((h) => ({ id: h.id, name: h.name, race: h.race, mmr: h.ranked ? Math.round(h.mmr) : null, status: safeParse(h.status) })),
@@ -909,7 +965,7 @@ async function ping(env, p, body, now) {
 
 // Find an opponent: a bot near your MMR that is online and not in a game, the way the app picks one.
 async function queue(env, p, body, now) {
-  const m = await getMeta(env, ["state", "start_mmr"], now);
+  const m = await getMeta(env, ["state", "start_mmr", "lines"], now);
   const st = JSON.parse(m.state || "{}");
   const busy = new Set();
   for (const g of st.live || []) { busy.add(g.a); busy.add(g.b); }
@@ -964,7 +1020,7 @@ async function result(env, p, body, now, ctx) {
     await batch(env, [release, idle]);
     return json({ counted: false, me: mine(p) });
   }
-  const m = await getMeta(env, ["season_no", "start_mmr"], now);
+  const m = await getMeta(env, ["season_no", "start_mmr", "lines"], now);
   const seasonNo = Number(m.season_no) || 0;
   const b = await first(env, "SELECT * FROM bots WHERE id=?", hold.bot_id);
   if (!b) { await batch(env, [release, idle]); return json({ counted: false, me: mine(p) }); }

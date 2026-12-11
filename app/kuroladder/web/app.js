@@ -9,7 +9,9 @@ const LNAME = { grandmaster: "Grandmaster", masters: "Masters", diamond: "Diamon
 const LCOLOR = { bronze: "#c07f52", silver: "#b3bdca", gold: "#e6b84a", platinum: "#68d5cd", diamond: "#6ea8ff", masters: "#c98bff", grandmaster: "#ff4264", unranked: "#6c637b" };
 const RNAME = { NA: "Americas", EU: "Europe", KR: "Korea" };
 const regionTag = (r) => (r ? `<span class="rtag r-${esc(r)}" title="${esc(RNAME[r] || r)}">${esc(r)}</span>` : "");
-const LINES = [[2080, "Silver"], [2600, "Gold"], [2960, "Platinum"], [3400, "Diamond"], [4680, "Masters"]];
+// league lines move with the ladder (leagues are shares of it), so they come with the app state
+const LNAMES = ["Silver", "Gold", "Platinum", "Diamond", "Masters"];
+const leagueLines = () => { const l = S.state && S.state.lines && S.state.lines.lines; return l ? LNAMES.map((n, i) => [l[i + 1], n]) : []; };
 
 async function api(name, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -124,7 +126,7 @@ function rankBlock(p) {
   let bar = "";
   if (p.band_hi) { const f = Math.max(0, Math.min(1, (p.mmr - p.band_lo) / (p.band_hi - p.band_lo)));
     bar = `<div class="bar"><i style="width:${(f * 100).toFixed(1)}%"></i></div><div class="row spread small muted"><span class="num">${p.band_lo}</span><span>${Math.max(0, p.band_hi - p.mmr)} MMR to the next step up</span><span class="num">${p.band_hi}</span></div>`;
-  } else bar = `<div class="small muted mt8">Grandmaster is the top 50. The cut is ${p.gm_cut} MMR right now.</div>`;
+  } else bar = `<div class="small muted mt8">Grandmaster is the top 50 on the ladder. The last of them is on ${p.gm_cut} MMR right now.</div>`;
   return `<div class="rank">${emblem(p.league, p.tier, 104)}<div style="flex:1"><div class="lname lg-${p.league}">${esc(p.league_name)}</div>
     <div class="mmr num">${p.mmr} MMR <span class="dim" style="font-size:15px">rank ${p.rank} of ${p.total}</span></div>${bar}</div></div>`;
 }
@@ -290,8 +292,8 @@ async function pageLadder() {
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
-  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players with at least ${d.gm_cut} MMR, and nobody has climbed that far yet this act.</div>` : "";
-  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Rank is MMR: cross a line and your league changes at once. One ladder for every region, with league lines set at Korea's. Standings refresh every 5 minutes.</p>
+  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players on the ladder, and it opens once 20 players have finished placements this act.</div>` : "";
+  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are shares of the ladder: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The lines move with the ladder and are worked out again every hour. One ladder for every region. Standings refresh every 5 minutes.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
     <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
     <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">This act</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
@@ -321,7 +323,7 @@ function mmrChart(points, opts) {
   const x = (i) => L + ((W - L - R) * i) / (points.length - 1), y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
   let grid = ""; const step = Math.max(50, Math.ceil((hi - lo) / 5 / 50) * 50);
   for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#2a2337"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="#9a90ab">${v}</text>`;
-  for (const [v, n] of LINES) if (v > lo && v < hi) grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${LCOLOR[n.toLowerCase()]}" stroke-dasharray="6 5" opacity=".7"/><text x="${W - R - 4}" y="${y(v) - 5}" text-anchor="end" font-size="12" fill="${LCOLOR[n.toLowerCase()]}">${n}</text>`;
+  for (const [v, n] of leagueLines()) if (v > lo && v < hi) grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${LCOLOR[n.toLowerCase()]}" stroke-dasharray="6 5" opacity=".7"/><text x="${W - R - 4}" y="${y(v) - 5}" text-anchor="end" font-size="12" fill="${LCOLOR[n.toLowerCase()]}">${n}</text>`;
   const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p.mmr).toFixed(1)}`).join(" ");
   const dots = points.length > 140 ? "" : points.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.mmr).toFixed(1)}" r="3.4" fill="${p.win == null ? "#b79bff" : p.win ? "#54d18c" : "#ff5a76"}"><title>${p.mmr} MMR${p.delta != null ? " (" + signed(p.delta) + ")" : ""}, ${dateStr(p.ts)}</title></circle>`).join("");
   const last = points[points.length - 1];
@@ -526,7 +528,7 @@ async function pageEvents() {
   $("#page").innerHTML = `<h1>Tournaments</h1><p class="sub">Your own series are real games. Everyone else's are played out by the ladder. Tournament games never change MMR.${d.shared ? " On the shared ladder, a Cup or Major is your own bracket drawn from the shared bots; your trophies show on your profile for everyone, and the pro standings are the same for all players." : ""}</p>${act}
     <div class="grid g3 mb" id="cards">${card("cup", "Kuro Cup", "8 players around your MMR. Single elimination, three rounds, best of 1. Like the in-game tournaments.", true)}
       ${card("major", "Kuro Major", "16 players. Best of 1 until the semifinals, then best of 3.", true)}
-      ${card("pro", "Pro Cup", "The top Grandmasters. Best of 3, final best of 5. Earns pro circuit points.", d.can_pro, `Grandmasters only (${d.gm_cut} MMR and top 50)`)}</div>
+      ${card("pro", "Pro Cup", "The top Grandmasters. Best of 3, final best of 5. Earns pro circuit points.", d.can_pro, `Grandmasters only (top 50, ${d.gm_cut} MMR right now)`)}</div>
     <div class="grid g2e"><div class="panel"><h2>Pro circuit standings</h2>${pro}</div><div class="panel"><h2>Past and running tournaments</h2>${list}</div></div>`;
   $("#cards").onclick = async (ev) => { const k = ev.target.dataset.kind; if (!k || ev.target.disabled) return;
     try { const r = await api("event_start", { kind: k }); S.state = null; await refreshState(); go("event/" + r.event.id); } catch (e) { toast(e.message); } };
@@ -633,7 +635,8 @@ function showOnboarding() {
       <label class="field">Your name<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>`;
     $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
-      <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. League lines are Korea's, so a league here is a little harder to reach than at home. Bots start from that same line and unlock their skill only by playing, so the top leagues fill in over the first few weeks.</p>
+      <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. Bots start from that same line and unlock their skill only by playing.</p>
+      <p class="small muted">Your league is your place on the ladder, not a fixed MMR number: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The ladder gets stronger as everyone improves, so the same league takes more skill later on.</p>
       <p class="small muted">The ladder runs in acts and episodes. An act is a calendar month and ends in a soft reset: every MMR moves a quarter of the way back to the start, then five small placement games. Every third act opens a new episode, a hard reset with everyone back on the starting MMR.</p>
       <label class="field">Which server do you usually play on?<div class="seg" id="oregion">${Object.entries(RNAME).map(([k, n]) => `<button class="${region === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
@@ -732,7 +735,7 @@ async function pageLearn(arg) {
     const refT = `<table><thead><tr><th></th><th class="r">Workers at 6:00</th><th class="r">Supply at 8:00</th><th class="r">Unspent at 6:00</th></tr></thead><tbody>
       <tr class="me"><td><b>You</b> <span class="muted small">(your last ${mine.games || 0} games, any race)</span></td><td class="r num"><b>${n(mine.wrk6)}</b></td><td class="r num"><b>${n(mine.sup8)}</b></td><td class="r num"><b>${n(mine.unspent)}</b><span class="dim small"> avg</span></td></tr>
       ${ref.map((r) => `<tr><td><span class="lg-${r.league}">${esc(r.label)}</span>${r.same_race ? "" : ` <span class="dim small">all races</span>`}</td><td class="r num">${n(r.wrk6)}</td><td class="r num">${n(r.sup8)}</td><td class="r num">${n(r.unsp6)}</td></tr>`).join("")}</tbody></table>`;
-    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's leagues use Korea's lines, which sit a little higher, so you may be one tier lower here than the table suggests. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
+    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's leagues are shares of its own ladder, so early in an episode a league here is easier to reach than the table suggests, and later on it can be harder. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
       + C.climb.map((c) => { const here = c.league === myLeague || (myLeague === "grandmaster" && c.league === "masters");
         return `<div class="panel mb ${here ? "red" : ""}"><div class="row spread"><h2 style="margin:0"><span class="lg-${c.league}">${LNAME[c.league]}</span> <span class="dim">to</span> <span class="lg-${c.to}">${LNAME[c.to]}</span></h2>${here ? `<span class="badge red">You are here</span>` : ""}</div>
         <p class="muted mt8">${inlineMd(c.why)}</p>${md(c.fix.map((f) => "- " + f).join("\n"))}
