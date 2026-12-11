@@ -364,7 +364,7 @@ function newSeason(env, key, seasonNo, busy) {
         LIMIT max(0, 1000 - (SELECT COUNT(*) FROM bots WHERE state=0)))`, key),
     setMeta(env, "season_key", key),
     setMeta(env, "season_no", seasonNo),
-    run(env, "DELETE FROM meta WHERE key='ladder'"),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
   ];
 }
 
@@ -504,7 +504,8 @@ async function result(env, p, body, now) {
   const idle = run(env, "UPDATE players SET status='{}', last_seen=?1 WHERE id=?2", now, p.id);
   const dur = clamp(Math.floor(Number(body.duration) || 0), 0, 4 * 3600);
   // a real game cannot be shorter than the time since the opponent was found
-  if (outcome === "void" || info.mode !== "ranked" || now - hold.created < 45 || dur > now - hold.created + 120) {
+  const minGame = Number(env.MIN_GAME_S ?? 45);
+  if (outcome === "void" || info.mode !== "ranked" || now - hold.created < minGame || dur > now - hold.created + 120 + (minGame ? 0 : 1e6)) {
     await env.DB.batch([release, idle]);
     return json({ counted: false, me: mine(p) });
   }
@@ -543,7 +544,7 @@ async function result(env, p, body, now) {
     gameInsert(env, [[now, -p.id, b.id, won ? -p.id : b.id, map, dur, r1(before), r1(bBefore), r1(delta), String(body.note || "").slice(0, 40),
       myRace, info.bot_race, r1(p.mmr), r1(b.mmr), p.name, b.name, stats]]),
     release,
-    run(env, "DELETE FROM meta WHERE key='ladder'"),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
   ]);
   return json({ counted: true, before, after: p.mmr, delta, placement, placements_left: p.placements_left, ranked: !!p.ranked,
     bot: { before: bBefore, after: b.mmr }, me: mine(p) });
@@ -564,6 +565,27 @@ async function ladder(env, now) {
   // rows: [id (negative = human), name, clan, country, race, mmr, season wins, season losses, streak], best first
   const body = `{"at":${Math.floor(now)},"total":${counts.bots + counts.players},"rows":${row.j}}`;
   await setMeta(env, "ladder", body).run();
+  return json(body);
+}
+
+// Everything an app needs to draw the ladder itself: every active bot and every human, one blob,
+// rebuilt at most once a minute. Bot rows:
+// [id,name,clan,country,race,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt]
+// Human rows: [id (negative),name,race,country,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,ranked,last_seen,placements_left]
+async function roster(env, now) {
+  const m = await getMeta(env, ["roster"], now).catch(() => ({}));
+  if (m.roster) {
+    const at = Number(m.roster.slice(6, m.roster.indexOf(",")));
+    if (now - at < 60) return json(m.roster);
+  }
+  const [bots, humans] = await env.DB.batch([
+    run(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
+        round(season_peak),style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt)) AS j FROM bots WHERE state=0`),
+    run(env, `SELECT json_group_array(json_array(-id,name,race,country,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
+        round(season_peak),ranked,last_seen,placements_left)) AS j FROM players WHERE banned=0`),
+  ]);
+  const body = `{"at":${Math.floor(now)},"bots":${bots.results[0].j},"humans":${humans.results[0].j}}`;
+  await setMeta(env, "roster", body).run();
   return json(body);
 }
 
@@ -616,6 +638,7 @@ export default {
         }
         if (path === "/world") { const m = await getMeta(env, ["world"], now); return json(m.world || "null"); }
         if (path === "/ladder") return await ladder(env, now);
+        if (path === "/roster") return await roster(env, now);
         if (path === "/profile") return await profile(env, Number(url.searchParams.get("id")) || 0);
         return fail(404, "Not found.");
       }

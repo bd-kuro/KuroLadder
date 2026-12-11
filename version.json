@@ -1,7 +1,7 @@
 {
- "version": "1.0.3",
- "notes": "- Fixed: no sound in your game (Windows was remembering the bot's mute for all of StarCraft II)",
+ "version": "1.1.0",
+ "notes": "- Shared ladder: play on one ladder with your friends (turn it on in Settings)\n- Friend codes: add each other, see rank, who is online and who they are playing\n- Friends and other real players show on the ladder, with profiles and match history\n- Your private ladder keeps its own save",
  "file": "update/KuroLadder_update.zip",
- "size": 344043,
- "sha256": "c2a734774de1fff0ff8aa29cf2ef1d61dda389c217a47466bbfe5ac06c88bbc6"
+ "size": 356089,
+ "sha256": "2045911d29f3b7f386e840edeea6fdeac069ef4f99d393cd04a5b73cb756325b"
 }

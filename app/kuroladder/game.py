@@ -12,7 +12,7 @@ import time
 from . import events as ev
 from . import replay as replay_mod
 from . import roster, winutil
-from .core import (GM_FLOOR, GM_SIZE, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, Store,
+from .core import (GM_FLOOR, GM_SIZE, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name)
 from .sim import Sim
@@ -65,21 +65,13 @@ def safe_name(s):
 
 
 class Ladder:
+    online = False          # True for the shared ladder (online.OnlineLadder)
+
     def __init__(self, db_path=None, rng=None):
         self.lock = threading.RLock()
         self.store = Store(db_path)
         self.rng = rng or random.Random()
-        self.fresh = self.store.one("SELECT COUNT(*) c FROM bots")["c"] == 0
-        if self.fresh:
-            # Season 0: a thousand unranked accounts and an empty ladder. The clock starts now.
-            key = season_bounds(time.time())[0]
-            roster.generate(self.store, seed=self.rng.random(), season_key=key)
-            self.sim = Sim(self.store, self.rng)
-            self.sim.start_fresh()
-            self.store.set("season", key)
-            self.store.set("ladder_born", time.time())
-        else:
-            self.sim = Sim(self.store, self.rng)
+        self.setup_world()
         self.events = ev.Events(self.store, self.sim)
         self.current = None             # the match being found / played / reviewed
         self.last_tick = 0.0
@@ -91,6 +83,38 @@ class Ladder:
             pass
         self.recover()
         self.tick(force=True)
+
+    def setup_world(self):
+        """The private ladder: simulated on this PC."""
+        self.fresh = self.store.one("SELECT COUNT(*) c FROM bots")["c"] == 0
+        if self.fresh:
+            # Season 0: a thousand unranked accounts and an empty ladder. The clock starts now.
+            key = season_bounds(time.time())[0]
+            roster.generate(self.store, seed=self.rng.random(), season_key=key)
+            self.sim = Sim(self.store, self.rng)
+            self.sim.start_fresh()
+            self.store.set("season", key)
+            self.store.set("ladder_born", time.time())
+        else:
+            self.sim = Sim(self.store, self.rng)
+
+    def world_counts(self):
+        today = time.time() - 86400
+        ranked_n = len(self.sim.standings())
+        return dict(online=len(self.sim.sessions), in_game=len(self.sim.live) * 2,
+                    ranked_count=ranked_n, unranked_count=len(self.sim.bots) - ranked_n,
+                    games_today=self.store.one("SELECT COUNT(*) c FROM sim_games WHERE ts>?", (today,))["c"],
+                    games_total=self.store.one("SELECT COUNT(*) c FROM sim_games")["c"])
+
+    def online_view(self):
+        return dict(on=False)
+
+    def bot_pool(self):
+        """Everyone you could be matched against."""
+        return list(self.sim.bots.values())
+
+    def roll_race(self, b):
+        return b["race"] if b["race"] != "random" else self.rng.choice(["terran", "zerg", "protoss"])
 
     # ------------------------------------------------------------------ profile / settings
     def player(self):
@@ -259,7 +283,7 @@ class Ladder:
                     race=b["race"], mmr=round(b["mmr"]) if ranked else None, league=key, tier=tier, ranked=ranked,
                     placements=min(games, PLACEMENTS), wins=b["s_wins"], losses=b["s_losses"], streak=b["streak"],
                     online=(b["id"] in self.sim.sessions) if b["id"] else True, in_game=bool(live),
-                    is_player=bool(b.get("is_player")))
+                    is_player=bool(b.get("is_player")), human=bool(b.get("human")), friend=bool(b.get("friend")))
 
     def ladder_view(self, league="", q="", page=0, per=50, around=False):
         with self.lock:
@@ -444,14 +468,9 @@ class Ladder:
         with self.lock:
             self.poll()
             pv = self.player_view()
-            today = time.time() - 86400
-            ranked_n = len(self.sim.standings())
             return dict(
-                version="1.0", player=pv, season=self.season_view(), settings=self.settings(),
-                online=len(self.sim.sessions), in_game=len(self.sim.live) * 2, ladder_size=len(self.sim.bots),
-                ranked_count=ranked_n, unranked_count=len(self.sim.bots) - ranked_n,
-                games_today=self.store.one("SELECT COUNT(*) c FROM sim_games WHERE ts>?", (today,))["c"],
-                games_total=self.store.one("SELECT COUNT(*) c FROM sim_games")["c"],
+                version=VERSION, player=pv, season=self.season_view(), settings=self.settings(),
+                ladder_size=len(self.sim.bots), shared=self.online_view(), **self.world_counts(),
                 current=self.current_view(), event=self.event_brief(), recent=self.matches(limit=6)["rows"],
                 sc2=self.sc2_status(), feed=self.feed(), live=self.live_view(),
             )
@@ -567,11 +586,12 @@ class Ladder:
                 maps = fresh or maps
             elif mode == "unranked":
                 want = int(clamp(float(opts.get("mmr") or p["mmr"]), 1200, 6500))
-                pool = sorted(self.sim.bots.values(), key=lambda x: abs(x["mmr"] - want))[:25]
+                everyone = self.bot_pool()
+                pool = sorted(everyone, key=lambda x: abs(x["mmr"] - want))[:25]
                 if opts.get("race") in ("terran", "zerg", "protoss"):
-                    pool = [x for x in sorted(self.sim.bots.values(), key=lambda x: abs(x["mmr"] - want)) if x["race"] == opts["race"]][:15] or pool
+                    pool = [x for x in sorted(everyone, key=lambda x: abs(x["mmr"] - want)) if x["race"] == opts["race"]][:15] or pool
                 if opts.get("style") in roster.STYLE_NAMES:
-                    pool2 = [x for x in sorted(self.sim.bots.values(), key=lambda x: abs(x["mmr"] - want))
+                    pool2 = [x for x in sorted(everyone, key=lambda x: abs(x["mmr"] - want))
                              if x["style"] == opts["style"] and (not opts.get("race") or x["race"] == opts.get("race"))][:10]
                     pool = pool2 or pool
                 if opts.get("bot_id"):
@@ -587,7 +607,7 @@ class Ladder:
             else:
                 mode = "ranked"
                 b = self.pick_opponent(p)
-            bot_race = b["race"] if b["race"] != "random" else self.rng.choice(["terran", "zerg", "protoss"])
+            bot_race = self.roll_race(b)
             if mode == "unranked" and opts.get("map") in MAPS:
                 game_map = opts["map"]
             else:
@@ -865,46 +885,7 @@ class Ladder:
             if counted:
                 won = outcome == "win"
                 if mode == "ranked" and b:
-                    placement = 1 if p.get("placements_left", 0) > 0 else 0
-                    k = k_factor(p["s_wins"] + p["s_losses"], bool(placement), self.sim.season_no)
-                    delta = rating_delta(p["mmr"], self.est(b), 1.0 if won else 0.0, k)
-                    p["mmr"] = max(800.0, p["mmr"] + delta)
-                    # the bot's side of the same game: rating, record, practice, and its match history
-                    b_before = b["mmr"]
-                    bexp = expected(b["mmr"], before)
-                    bk = provisional_k(b["s_wins"] + b["s_losses"], self.sim.season_no)
-                    b["mmr"] = max(600.0, b["mmr"] + bk * ((0.0 if won else 1.0) - bexp))
-                    b["wins" if not won else "losses"] += 1
-                    b["s_wins" if not won else "s_losses"] += 1
-                    b["streak"] = (b["streak"] - 1 if b["streak"] < 0 else -1) if won else (b["streak"] + 1 if b["streak"] > 0 else 1)
-                    if self.sim.is_ranked(b):
-                        b["peak"] = max(b["peak"], b["mmr"])
-                        b["season_peak"] = max(b["season_peak"], b["mmr"])
-                    b["last_played"] = now
-                    rec = b["x"].setdefault("vs", {}).setdefault(str(my_race)[0].upper(), [0, 0])
-                    rec[1 if won else 0] += 1
-                    mrec = b["x"].setdefault("maps", {}).setdefault(c["map"], [0, 0])
-                    mrec[1 if won else 0] += 1
-                    self.sim.practice(b, not won)
-                    self.sim.dirty.add(b["id"])
-                    self.sim.pending_games.append((now, 0, b["id"], 0 if won else b["id"], c["map"], int(res.get("duration", 0)),
-                                                   round(before, 1), round(b_before, 1), round(delta, 1), "", str(my_race), c["bot_race"],
-                                                   round(p["mmr"], 1), round(b["mmr"], 1)))
-                    self.sim.invalidate()
-                    self.sim.save()
-                    p["wins" if won else "losses"] += 1
-                    p["s_wins" if won else "s_losses"] += 1
-                    p["streak"] = (p["streak"] + 1 if p["streak"] > 0 else 1) if won else (p["streak"] - 1 if p["streak"] < 0 else -1)
-                    p["best_streak"] = max(p.get("best_streak", 0), p["streak"])
-                    if placement:
-                        p["placements_left"] = max(0, p["placements_left"] - 1)
-                        if p["placements_left"] == 0:
-                            p["ranked"] = True
-                            p["season_peak"] = p["mmr"]
-                    if p.get("ranked"):
-                        p["peak"] = max(p.get("peak", 0), p["mmr"])
-                        p["season_peak"] = max(p.get("season_peak", 0), p["mmr"])
-                    p["last_opps"] = (p.get("last_opps", []) + [b["id"]])[-10:]
+                    delta, placement = self.rate_ranked(c, res, p, b, won, my_race, now, before, score)
             event_note = None
             if mode == "event" and c.get("event_id") and counted:
                 e = self.events.get(c["event_id"])
@@ -933,6 +914,8 @@ class Ladder:
                                    league=league_label(p["mmr"], gm) if p.get("ranked") else None,
                                    league_before=league_label(before) if p.get("ranked") and not placement else None,
                                    rank=rank_after)
+            if self.online and self.store.get("pending_result"):
+                score["rating"]["pending"] = True          # the shared ladder could not be reached; it is sent again shortly
             score["event"] = event_note
             score["series"] = c.get("series")
             try:
@@ -946,6 +929,51 @@ class Ladder:
                  c["card"].get("real_mmr") or c["card"]["mmr"], b["style"] if b else "", my_race, c["map"], outcome, res.get("reason", ""),
                  before, p["mmr"], delta, placement, int(res.get("duration", 0)), replay, json.dumps(score)))
             return mid
+
+    def rate_ranked(self, c, res, p, b, won, my_race, now, before, score):
+        """Rate a finished ranked game on the private ladder: my MMR and record, and the bot's side
+        of the same game. Returns (my MMR change, 1 if it was a placement game)."""
+        placement = 1 if p.get("placements_left", 0) > 0 else 0
+        k = k_factor(p["s_wins"] + p["s_losses"], bool(placement), self.sim.season_no)
+        delta = rating_delta(p["mmr"], self.est(b), 1.0 if won else 0.0, k)
+        p["mmr"] = max(800.0, p["mmr"] + delta)
+        # the bot's side of the same game: rating, record, practice, and its match history
+        b_before = b["mmr"]
+        bexp = expected(b["mmr"], before)
+        bk = provisional_k(b["s_wins"] + b["s_losses"], self.sim.season_no)
+        b["mmr"] = max(600.0, b["mmr"] + bk * ((0.0 if won else 1.0) - bexp))
+        b["wins" if not won else "losses"] += 1
+        b["s_wins" if not won else "s_losses"] += 1
+        b["streak"] = (b["streak"] - 1 if b["streak"] < 0 else -1) if won else (b["streak"] + 1 if b["streak"] > 0 else 1)
+        if self.sim.is_ranked(b):
+            b["peak"] = max(b["peak"], b["mmr"])
+            b["season_peak"] = max(b["season_peak"], b["mmr"])
+        b["last_played"] = now
+        rec = b["x"].setdefault("vs", {}).setdefault(str(my_race)[0].upper(), [0, 0])
+        rec[1 if won else 0] += 1
+        mrec = b["x"].setdefault("maps", {}).setdefault(c["map"], [0, 0])
+        mrec[1 if won else 0] += 1
+        self.sim.practice(b, not won)
+        self.sim.dirty.add(b["id"])
+        self.sim.pending_games.append((now, 0, b["id"], 0 if won else b["id"], c["map"], int(res.get("duration", 0)),
+                                       round(before, 1), round(b_before, 1), round(delta, 1), "", str(my_race), c["bot_race"],
+                                       round(p["mmr"], 1), round(b["mmr"], 1)))
+        self.sim.invalidate()
+        self.sim.save()
+        p["wins" if won else "losses"] += 1
+        p["s_wins" if won else "s_losses"] += 1
+        p["streak"] = (p["streak"] + 1 if p["streak"] > 0 else 1) if won else (p["streak"] - 1 if p["streak"] < 0 else -1)
+        p["best_streak"] = max(p.get("best_streak", 0), p["streak"])
+        if placement:
+            p["placements_left"] = max(0, p["placements_left"] - 1)
+            if p["placements_left"] == 0:
+                p["ranked"] = True
+                p["season_peak"] = p["mmr"]
+        if p.get("ranked"):
+            p["peak"] = max(p.get("peak", 0), p["mmr"])
+            p["season_peak"] = max(p.get("season_peak", 0), p["mmr"])
+        p["last_opps"] = (p.get("last_opps", []) + [b["id"]])[-10:]
+        return delta, placement
 
     def note_bad_map(self, c, res):
         """A map this PC's StarCraft II can't load is taken out of the pool instead of failing again."""

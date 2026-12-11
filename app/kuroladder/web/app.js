@@ -59,7 +59,7 @@ function drawRail() {
     return `<a class="${on ? "on" : ""}" href="#/${k}">${label}${tag}</a>`;
   }).join("");
   if (st) $("#railfoot").innerHTML = `<div><b>${esc(st.season.name)}</b></div><div>${st.season.days_left} days left</div>
-    <div class="mt8"><span class="dot"></span><b>${st.online}</b> online, <b>${st.in_game}</b> in a game</div><div>${fmtNum(st.games_today)} games in the last day</div>`;
+    <div class="mt8"><span class="dot"></span><b>${st.online}</b> online, <b>${st.in_game}</b> in a game</div><div>${fmtNum(st.games_today)} games in the last day</div>${st.shared && st.shared.on ? `<div class="mt8" style="color:var(--violet2)"><b>Shared ladder</b>${st.shared.ok ? "" : " (offline)"}</div>` : ""}`;
 }
 function go(route) { location.hash = "#/" + route; }
 window.addEventListener("hashchange", render);
@@ -78,6 +78,15 @@ async function render() {
     $("#main").scrollTop = 0;
   } catch (e) { $("#page").innerHTML = `<div class="panel"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button></div>`; }
 }
+
+/* ---------------------------------------------------------------- shared ladder bits */
+const tagHuman = (r) => (r.friend ? ' <span class="badge" style="border-color:var(--violet);color:var(--violet2)">friend</span>' : r.human ? ' <span class="badge">player</span>' : "");
+function friendLine(f, extra) {
+  const what = f.state === "playing" ? `in a game vs ${esc(f.opp || "?")}${f.map ? " on " + esc(f.map) : ""}` : f.state === "found" ? "match found" : f.online ? "online" : "offline";
+  return `<div class="it" style="cursor:pointer" onclick="go('profile/${f.id}')"><span class="on-dot ${f.state === "playing" ? "game" : f.online ? "on" : ""}"></span>${raceChip(f.race)}<b>${esc(f.name)}</b>
+    <span class="lg-${f.league}">${f.ranked ? esc(f.league_name) + " · " + f.mmr : "Unranked"}</span><span class="t">${what}</span>${extra || ""}</div>`;
+}
+async function sharedFriends() { try { return await api("net_friends"); } catch (e) { return { friends: [], code: null }; } }
 
 /* ---------------------------------------------------------------- play */
 function rankBlock(p) {
@@ -99,6 +108,10 @@ async function pagePlay() {
   const st = await refreshState(); const p = st.player; const c = st.current;
   if (c && ["found", "launching", "playing"].includes(c.phase)) startFlow(c);
   let banners = updateBanner();
+  const sh = st.shared || {};
+  const nf = sh.on && sh.registered ? await sharedFriends() : null;
+  if (sh.on && !sh.ok) banners += `<div class="banner">The shared ladder can't be reached right now${sh.error ? ": " + esc(sh.error) : "."} Ranked games can't start until it is back. <button class="btn" onclick="location.reload()">Try again</button></div>`;
+  if (sh.on && sh.pending) banners += `<div class="banner violet">Your last result has not reached the shared ladder yet. It is being sent again automatically.</div>`;
   if (!st.sc2.found) banners += `<div class="banner">StarCraft II was not found on this PC. <button class="btn" onclick="go('settings')">Open settings</button></div>`;
   if (st.sc2.maps < 3) banners += `<div class="banner">Map files are missing from the app's maps folder (${st.sc2.maps} of 3 found). Unzip KuroLadder again.</div>`;
   if (c && c.phase === "review") banners += `<div class="banner violet"><span>Your StarCraft II window from the last game is still open, so you can look around. It closes when you start the next game.</span><button class="btn" id="closesc2">Close it now</button>${c.result_id ? `<button class="btn" onclick="go('match/${c.result_id}')">Score screen</button>` : ""}</div>`;
@@ -120,7 +133,9 @@ async function pagePlay() {
   const live = st.live.length ? st.live.slice(0, 7).map((g) => `<div class="it">${raceChip(g.a_race)}<span class="link" onclick="go('profile/${g.a_id}')">${esc(g.a)}</span><span class="dim">vs</span>${raceChip(g.b_race)}<span class="link" onclick="go('profile/${g.b_id}')">${esc(g.b)}</span><span class="t">${esc(g.map)} ${fmtDur(g.elapsed)}</span></div>`).join("") : `<div class="empty">Nobody is in a game right now.</div>`;
   const feed = st.feed.length ? st.feed.slice(0, 9).map((g) => `<div class="it">${raceChip(g.w_race)}<span class="link" onclick="go('profile/${g.winner_id}')">${esc(g.winner)}</span><span class="dim">beat</span><span class="link" onclick="go('profile/${g.loser_id}')">${esc(g.loser)}</span>${g.note ? `<span class="badge red">${esc(g.note)}</span>` : ""}<span class="t">${fmtDur(g.dur)}, ${ago(g.ts)}</span></div>`).join("") : `<div class="empty">No finished games yet. Give it a few minutes.</div>`;
   const recent = st.recent.length ? `<table><tbody>${st.recent.map(matchRow).join("")}</tbody></table>` : `<div class="empty">You have not played yet. Pick a race and find a match.</div>`;
-  $("#page").innerHTML = `${banners}${fresh}
+  const friendsPanel = !nf ? "" : `<div class="panel mb"><div class="row spread"><h2>Friends</h2><span class="muted small">Your friend code: <b class="num" style="color:var(--violet2);letter-spacing:2px">${esc(nf.code || "")}</b> <a class="link" onclick="go('friends')">Add a friend</a></span></div>
+      ${nf.friends.length ? `<div class="feed">${nf.friends.slice(0, 8).map((f) => friendLine(f)).join("")}</div>` : `<p class="muted" style="margin:0">Nobody added yet. Give a friend your code, or type theirs on the Friends page. You will see their rank and what they are doing here.</p>`}</div>`;
+  $("#page").innerHTML = `${banners}${fresh}${friendsPanel}
     <div class="grid g2">
       <div class="grid">
         <div class="panel red cut">${rankBlock(p)}${record}</div>
@@ -244,7 +259,7 @@ async function pageLadder() {
   const tabs = [["", "Everyone", d.size]].concat(LEAGUES.map((k) => [k, LNAME[k], d.counts[k] || 0])).concat([["unranked", "Unranked", d.counts.unranked || 0]])
     .map(([k, n, c]) => `<button class="${L.league === k ? "on" : ""}" data-l="${k}">${n}<small>${c}</small></button>`).join("");
   const rows = d.rows.map((r) => `<tr class="click ${r.is_player ? "me" : ""}" onclick="go('profile/${r.id}')">
-      <td class="num">${r.rank || "–"}</td><td><span class="on-dot ${r.in_game ? "game" : r.online ? "on" : ""}" title="${r.in_game ? "In a game" : r.online ? "Online" : "Offline"}"></span>${pname(r)}${r.is_player ? ' <span class="badge red">you</span>' : ""}</td>
+      <td class="num">${r.rank || "–"}</td><td><span class="on-dot ${r.in_game ? "game" : r.online ? "on" : ""}" title="${r.in_game ? "In a game" : r.online ? "Online" : "Offline"}"></span>${pname(r)}${r.is_player ? ' <span class="badge red">you</span>' : tagHuman(r)}</td>
       <td>${raceChip(r.race)}</td><td>${r.ranked ? leagueText(r) : `<span class="lg-unranked">Placements ${r.placements}/5</span>`}</td>
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
@@ -306,7 +321,8 @@ async function pageMatch(id) {
   const m = await api("match?id=" + (+id)); const s = m.score || {}; const rt = s.rating || {}; const cur = S.state.current;
   const word = m.outcome === "win" ? "VICTORY" : m.outcome === "loss" ? "DEFEAT" : m.outcome === "tie" ? "TIE" : "NO RESULT";
   let ratingLine = "";
-  if (m.kind === "ranked" && (m.outcome === "win" || m.outcome === "loss")) {
+  if (m.kind === "ranked" && rt.pending) ratingLine = `<div><div class="delta">Result saved</div><div class="muted">The shared ladder could not be reached. Your MMR updates as soon as it is back.</div></div>`;
+  else if (m.kind === "ranked" && (m.outcome === "win" || m.outcome === "loss")) {
     if (rt.placement && !rt.ranked) ratingLine = `<div><div class="delta">Placement ${5 - rt.placements_left} of 5</div><div class="muted">${rt.placements_left} more to get your league</div></div>`;
     else if (rt.placement && rt.ranked) ratingLine = `<div><div class="delta">Placed in ${esc(rt.league)}</div><div class="muted num">${rt.after} MMR, rank ${rt.rank}</div></div>`;
     else ratingLine = `<div><div class="delta num ${m.delta >= 0 ? "win" : "loss"}">${signed(m.delta)} MMR</div><div class="muted num">${rt.before} to ${rt.after}${rt.league ? ", " + esc(rt.league) : ""}${rt.league_before && rt.league && rt.league_before !== rt.league ? ` <b class="${m.delta >= 0 ? "win" : "loss"}">(${m.delta >= 0 ? "up" : "down"} from ${esc(rt.league_before)})</b>` : ""}</div></div>`;
@@ -383,11 +399,13 @@ async function pageProfile(id, page) {
   const hist = p.history.map((h) => `<tr class="click" onclick="${h.match_id ? `go('match/${h.match_id}')` : `go('profile/${h.opp_id}')`}"><td>${h.won ? '<b class="win">WIN</b>' : '<b class="loss">LOSS</b>'}</td><td>${raceChip(h.my_race)} <span class="dim">vs</span> ${raceChip(h.opp_race)} <b>${esc(h.opp)}</b>${h.opp_id === 0 && !p.is_player ? ' <span class="badge red">you</span>' : ""}</td><td class="muted">${esc(h.map)}</td><td class="num muted">${fmtDur(h.dur)}</td><td>${h.note ? `<span class="badge">${esc(h.note)}</span>` : ""}</td><td class="r num ${h.delta > 0 ? "win" : h.delta < 0 ? "loss" : "muted"}">${h.delta == null || !p.ranked ? "–" : signed(h.delta)}</td><td class="r dim small">${ago(h.ts)}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(p.history_total / 25));
   const status = p.is_player ? "" : p.retired ? '<span class="badge">left the ladder</span>' : p.live ? `<span class="badge red">in a game vs ${esc(p.live.opp)}, ${fmtDur(p.live.elapsed)}</span>` : p.online ? '<span class="badge" style="color:var(--win);border-color:var(--win)">online</span>' : '<span class="badge">offline</span>';
-  const scout = p.is_player ? "" : `<div class="panel"><h2>Scouting report</h2>${p.met ? `<p style="margin:0 0 8px"><b>${esc(p.style_name)}.</b> ${esc(p.style_blurb)}</p><p class="muted small" style="margin:0">${esc(p.manner)}. ${esc(p.quits)}. Favourite map: ${esc(p.fav_map)}.</p>` : `<p class="muted" style="margin:0">You have not played ${esc(p.name)} yet. Their playstyle shows up here after your first game against them.</p>`}
+  const scout = p.is_player ? (p.code ? `<div class="panel"><h2>Your friend code</h2><p class="num" style="font-size:26px;letter-spacing:4px;color:var(--violet2);margin:0 0 6px">${esc(p.code)}</p><p class="muted small" style="margin:0">Give this to a friend. When either of you adds the other's code on the Friends page, you both show up for each other.</p></div>` : "")
+    : p.human ? `<div class="panel"><h2>${p.friend ? "Your friend" : "A real player"}</h2><p class="muted" style="margin:0">${esc(p.name)} plays on the shared ladder like you do. Their rank moves with their own games against the same bots.${p.friend ? "" : " Swap friend codes to see what they are doing from your Play page."}</p></div>`
+    : `<div class="panel"><h2>Scouting report</h2>${p.met ? `<p style="margin:0 0 8px"><b>${esc(p.style_name)}.</b> ${esc(p.style_blurb)}</p><p class="muted small" style="margin:0">${esc(p.manner)}. ${esc(p.quits)}. Favourite map: ${esc(p.fav_map)}.</p>` : `<p class="muted" style="margin:0">You have not played ${esc(p.name)} yet. Their playstyle shows up here after your first game against them.</p>`}
       ${p.h2h_wins + p.h2h_losses ? `<h3 class="mt">You against them: ${p.h2h_wins}–${p.h2h_losses}</h3>${p.h2h.slice(0, 6).map((m) => `<div class="row spread small"><span class="link" onclick="go('match/${m.id}')">${m.outcome === "win" ? '<b class="win">WIN</b>' : m.outcome === "loss" ? '<b class="loss">LOSS</b>' : esc(m.outcome)} on ${esc(m.map_name)}</span><span class="dim">${ago(m.ts)}</span></div>`).join("")}` : ""}
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${emblem(p.league, p.tier, 96)}
-      <div><h1>${pname(p)}</h1><div class="row gap6 wrap">${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
+      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1><div class="row gap6 wrap">${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
       <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div></div></div>
     <div class="tiles mb"><div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this season</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">season win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
@@ -403,11 +421,30 @@ async function pageProfile(id, page) {
 /* ---------------------------------------------------------------- friends */
 async function pageFriends() {
   const d = await api("friends");
+  const sh = (S.state && S.state.shared) || {};
+  const nf = sh.on && sh.registered ? await sharedFriends() : null;
+  const sharedBox = nf ? `<div class="grid g2 mb"><div class="panel"><div class="row spread"><h2>Shared ladder friends</h2><span class="muted small">${nf.friends.filter((f) => f.online).length} online</span></div>
+        ${nf.friends.length ? `<div class="feed">${nf.friends.map((f) => friendLine(f, `<button class="btn ghost" style="padding:2px 8px;font-size:12px;margin-left:8px" data-unf="${esc(f.code)}">Remove</button>`)).join("")}</div>` : `<div class="empty">No friends added yet.</div>`}</div>
+      <div class="panel"><h2>Add by friend code</h2><p class="muted small" style="margin:0 0 10px">Your code: <b class="num" style="font-size:20px;letter-spacing:3px;color:var(--violet2)">${esc(nf.code || "")}</b> <button class="btn ghost" id="copycode" style="padding:2px 8px;font-size:12px">Copy</button></p>
+        <label class="field">A friend's code<input type="text" id="ncode" maxlength="8" placeholder="e.g. 7KQ2MX" style="text-transform:uppercase;letter-spacing:3px;width:170px"></label>
+        <button class="btn red" id="nadd">Add friend</button>
+        <p class="small muted mt8">You are both on the same ladder against the same bots. Adding a code makes you friends both ways: you each see the other's rank, whether they are online, who they are playing, and their profile and match history.</p></div></div>`
+    : sh.on ? "" : `<div class="banner violet mb"><span>Want to see your friends' ranks and games live, on one ladder you all share? Turn on the <b>shared ladder</b> in Settings.</span><button class="btn" onclick="go('settings')">Open settings</button></div>`;
   const rows = d.friends.map((f) => `<tr><td>${emblem(f.league_key, f.tier, 30)}</td><td><b>${esc(f.name)}</b></td><td class="lg-${f.league_key}">${esc(f.league)}</td><td class="r num"><b>${f.rating}</b> <button class="btn ghost" style="padding:2px 8px;font-size:12px" data-mmr="${f.id}">set</button></td>
       <td class="r num">${f.wins}–${f.losses}</td><td class="r num muted">${pct(f.wins, f.losses)}</td><td class="r dim small">${f.last_ts ? ago(f.last_ts) : "no games yet"}</td><td class="r"><button class="btn ghost" data-rm="${f.id}">Remove</button></td></tr>`).join("");
   const games = d.games.length ? `<table><tbody>${d.games.map(matchRow).join("")}</tbody></table>` : `<div class="empty">No friend games found yet.</div>`;
   const scan = d.scan && d.scan.ts ? `Last looked ${ago(d.scan.ts)}: ${d.scan.replays} replays in your StarCraft II folder${d.scan.left ? `, ${d.scan.left} still to go through` : ""}.` : "";
-  $("#page").innerHTML = `<h1>Friends</h1><p class="sub">Play your friends in normal StarCraft II (a Battle.net custom game works, skins and all). StarCraft II saves the replay by itself, and KuroLadder picks it up within a minute. Friend games are ranked: they move your ladder MMR and league exactly like a ladder game.</p>
+  if (sh.on) {
+    $("#page").innerHTML = `<h1>Friends</h1>${sharedBox || `<div class="panel"><p class="muted" style="margin:0">Finish joining the shared ladder to get your friend code.</p></div>`}
+      <div class="panel"><h2>Playing each other</h2><p class="muted" style="margin:0">Right now you and your friends climb the same ladder against the same bots and can watch each other do it. Ranked games directly against a friend, counted by the shared ladder for both of you, are the next thing being built. Until then, a custom game against a friend does not change MMR here.</p></div>`;
+    if ($("#nadd")) {
+      $("#nadd").onclick = async () => { try { $("#nadd").disabled = true; await api("net_friend", { code: $("#ncode").value }); toast("Friend added."); S.state = null; } catch (e) { toast(e.message); } pageFriends(); };
+      $("#copycode").onclick = async () => { try { await navigator.clipboard.writeText(nf.code); toast("Code copied."); } catch (e) { toast("Your code is " + nf.code); } };
+      document.querySelectorAll("[data-unf]").forEach((b) => { b.onclick = async (e) => { e.stopPropagation(); if (confirm("Remove this friend? You are removed from each other's lists.")) { try { await api("net_friend", { code: b.dataset.unf, remove: true }); } catch (er) { toast(er.message); } S.state = null; pageFriends(); } }; });
+    }
+    return;
+  }
+  $("#page").innerHTML = `<h1>Friends</h1>${sharedBox}<p class="sub">Play your friends in normal StarCraft II (a Battle.net custom game works, skins and all). StarCraft II saves the replay by itself, and KuroLadder picks it up within a minute. Friend games are ranked: they move your ladder MMR and league exactly like a ladder game.</p>
     ${d.folder_found ? "" : `<div class="banner">Your StarCraft II replay folder was not found, so friend games can't be picked up on this PC.</div>`}
     <div class="grid g2"><div class="panel" style="padding:14px 8px 6px"><div class="row spread" style="padding:0 12px"><h2>Your friends</h2><span class="muted small">You: <b class="lg-${d.my_league_key}">${d.my_rating == null ? "Unranked" : d.my_rating + " MMR"}</b></span></div>
         ${rows ? `<table><thead><tr><th></th><th>Name</th><th>League</th><th class="r">Their MMR</th><th class="r">You vs them</th><th class="r">Win rate</th><th class="r">Last game</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">Add a friend to start. Past replays against them count too.</div>`}</div>
@@ -434,6 +471,7 @@ function bracketHtml(e) {
 }
 async function pageEvents() {
   const d = await api("events"); const a = d.active;
+  if (d.shared) { $("#page").innerHTML = `<h1>Tournaments</h1><div class="panel"><h2>Not on the shared ladder yet</h2><p class="muted">Cups, Majors and the pro circuit still run on your private ladder. They are coming to the shared ladder, where your friends could be in the same bracket.</p><button class="btn" onclick="go('settings')">Ladder settings</button></div>`; return; }
   const act = a ? `<div class="panel red mb"><h2>${esc(a.name)}</h2>${a.waiting ? `<p>${esc(a.round)}: you play <b>${esc(a.opponent)}</b> ${raceChip(a.opp_race)}${a.bo > 1 ? `, best of ${a.bo}, series ${a.score[0]}–${a.score[1]}` : ""}.</p><div class="row"><button class="btn red" id="playevent">Play this match</button><button class="btn" onclick="go('event/${a.id}')">Bracket</button><button class="btn ghost" id="leave">Withdraw</button></div>` : `<p class="muted">Waiting for the bracket.</p>`}</div>` : "";
   const card = (kind, title, text, ok, why) => `<div class="panel"><h2>${title}</h2><p class="muted" style="min-height:66px">${text}</p><button class="btn ${ok ? "red" : ""}" data-kind="${kind}" ${ok && !a ? "" : "disabled"}>${ok ? (a ? "Finish your current tournament first" : "Enter") : why}</button></div>`;
   const pro = d.pro.length ? `<table><thead><tr><th>#</th><th>Player</th><th class="r">Points</th><th class="r">Cups</th><th class="r">Titles</th></tr></thead><tbody>${d.pro.map((r, i) => `<tr class="click ${r.pid === 0 ? "me" : ""}" onclick="go('profile/${r.pid}')"><td class="num">${i + 1}</td><td>${r.race ? raceChip(r.race) : ""} ${esc(r.name)}</td><td class="r num"><b>${r.points}</b></td><td class="r num">${r.events}</td><td class="r num">${r.titles}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">The pro circuit starts once 16 players have reached Grandmaster. A Pro Cup is then played every Saturday, and the standings show up here.</div>`;
@@ -464,8 +502,12 @@ async function pageSettings() {
   const tg = (k, title, text) => `<label class="toggle"><input type="checkbox" data-k="${k}" ${s[k] ? "checked" : ""}><div><b>${title}</b><span>${text}</span></div></label>`;
   const u = S.update || {};
   $("#page").innerHTML = `<h1>Settings</h1><p class="sub">KuroLadder ${esc(u.current || st.version)}. ${u.available ? "" : u.latest ? "You have the newest version." : "Could not check for updates (offline?)."} <a class="link" id="chk">Check for updates</a></p>${updateBanner()}
+    <div class="panel mb" style="border-color:var(--violet)"><div class="row spread wrap"><div style="flex:1;min-width:300px"><h2>${st.shared.on ? "You are on the shared ladder" : "Shared ladder (play on one ladder with friends)"}</h2>
+        <p class="muted small" style="margin:0">${st.shared.on ? `Bots, standings and friends come from the online ladder${st.shared.code ? `. Your friend code is <b class="num" style="color:var(--violet2);letter-spacing:2px">${esc(st.shared.code)}</b>` : ""}. ${st.shared.humans} real player${st.shared.humans === 1 ? "" : "s"} so far. Your private ladder is saved separately and waits for you.`
+          : "Everyone who turns this on plays the same 1,000 bots on one ladder, sees the same standings, and can add each other with friend codes to see rank, live games and profiles. Needs internet. Your private ladder keeps its own save, so you can switch back any time. Tournaments stay on the private ladder for now."}</p></div>
+        <button class="btn ${st.shared.on ? "" : "red"}" id="modeswitch">${st.shared.on ? "Switch to my private ladder" : "Switch to the shared ladder"}</button></div></div>
     <div class="grid g2e"><div class="panel"><h2>You</h2>
-        <label class="field">Name shown in games<input type="text" id="name" maxlength="16" value="${esc(p.name)}"></label>
+        <label class="field">Name shown in games<input type="text" id="name" maxlength="16" value="${esc(p.name)}" ${st.shared.on ? 'disabled title="Names are fixed on the shared ladder"' : ""}></label>
         <label class="field">Default race<select id="race">${["terran", "zerg", "protoss", "random"].map((r) => `<option value="${r}" ${p.race === r ? "selected" : ""}>${cap(r)}</option>`).join("")}</select></label>
         <button class="btn red" id="save">Save</button>
         <h2 class="mt" style="margin-top:26px">Map pool</h2>
@@ -502,6 +544,7 @@ async function pageSettings() {
   $("#mappool").onchange = async () => { const off = [...document.querySelectorAll("#mappool input")].filter((i) => !i.checked && !i.disabled).map((i) => i.dataset.map);
     if (off.length >= S.maps.length) { toast("Keep at least one map on."); S.maps = null; return pageSettings(); }
     await api("settings", { maps_off: off.join(","), veto_map: "" }); S.maps = null; S.state = null; await refreshState(); };
+  $("#modeswitch").onclick = async () => { try { $("#modeswitch").disabled = true; await api("mode", { online: !st.shared.on }); location.hash = "#play"; location.reload(); } catch (e) { toast(e.message); $("#modeswitch").disabled = false; } };
   const gnote = () => {
     const mode = $("#dmode").value, g = Number($("#gamma").value), own = st.sc2.gamma || 0;
     $("#gval").textContent = s.gamma > 0 || Math.abs(g - (own || 1)) > 0.001 ? g.toFixed(2) : g.toFixed(2) + " (your StarCraft II value)";
@@ -530,12 +573,17 @@ function showOnboarding() {
   if ($("#modal").classList.contains("show")) return;
   let race = "terran", league = "platinum";
   const draw = () => {
-    $("#modalbox").innerHTML = `<h1>Welcome to KuroLadder</h1><p class="muted">A private ranked ladder against 1,000 bots that play, tilt and type like people. Season 0 starts now and everybody is unranked.</p>
+    const shared = S.state && S.state.shared && S.state.shared.on;
+    $("#modalbox").innerHTML = shared ? `<h1>Join the shared ladder</h1><p class="muted">One ladder for you and your friends: the same 1,000 bots, the same standings, and you can see each other's rank and games. It has its own save, so your private ladder is untouched.</p>
+      <label class="field">Your name on the shared ladder<input type="text" id="oname" maxlength="16" value="${esc($("#oname") ? $("#oname").value : (S.state.player.name === "Player" ? "" : S.state.player.name))}" placeholder="KuRo"></label>
+      <p class="small muted" style="margin-top:-6px">Everyone on the shared ladder sees this name, and it can't be changed later.</p>`
+      : `<h1>Welcome to KuroLadder</h1><p class="muted">A private ranked ladder against 1,000 bots that play, tilt and type like people. Season 0 starts now and everybody is unranked.</p>
       <label class="field">Your name<input type="text" id="oname" maxlength="16" value="${esc($("#oname") ? $("#oname").value : "")}" placeholder="KuRo"></label>
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
       <label class="field">Roughly what league are you?<div class="seg" id="oleague" style="flex-wrap:wrap">${[["bronze", "Bronze"], ["silver", "Silver"], ["gold", "Gold"], ["platinum", "Platinum"], ["diamond", "Diamond"], ["masters", "Masters+"], ["unsure", "No idea"]].map(([k, n]) => `<button class="${league === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <p class="small muted">This only decides who your five placement games are against. After that your rank is whatever your results say.</p>
-      <button class="btn red" id="ogo">Start</button>`;
+      <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
+    if ($("#oback")) $("#oback").onclick = async () => { try { await api("mode", { online: false }); } catch (e) { toast(e.message); } location.reload(); };
     $("#orace").onclick = (e) => { if (e.target.dataset.v) { race = e.target.dataset.v; draw(); } };
     $("#oleague").onclick = (e) => { if (e.target.dataset.v) { league = e.target.dataset.v; draw(); } };
     $("#ogo").onclick = async () => { try { S.state = await api("onboard", { name: $("#oname").value || "Player", race, league }); S.race = race; $("#modal").classList.remove("show"); render(); } catch (e) { toast(e.message); } };

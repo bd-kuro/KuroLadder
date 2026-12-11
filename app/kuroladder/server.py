@@ -16,6 +16,7 @@ from . import update as update_mod
 from . import winutil
 from .core import LEAGUE_NAMES, MAP_NAMES, MAPS, VERSION, app_root, data_dir
 from .game import Ladder
+from .online import OnlineLadder, online_wanted, set_online_wanted
 from .roster import STYLE_NAMES
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -185,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
             return update_mod.status()
         if name == "friends":
             return L.friends_view()
+        if name == "net_friends":
+            return L.net_friends_view() if L.online else dict(off=True)
         if name == "maps":
             return dict(maps=L.maps_view())
         if name == "browsers":
@@ -231,6 +234,13 @@ class Handler(BaseHTTPRequestHandler):
             with L.lock:
                 L.sim.save()
             return update_mod.apply()
+        if name == "mode":
+            return switch_ladder(bool(b.get("online"))).state()
+        if name == "net_friend":
+            if not L.online:
+                raise ValueError("Turn on the shared ladder first.")
+            L.net_friend(b.get("code"), bool(b.get("remove")))
+            return L.net_friends_view()
         if name == "friend_add":
             return L.add_friend(b.get("name"), b.get("league", "unsure"))
         if name == "friend_remove":
@@ -256,6 +266,39 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=shutdown, daemon=True).start()
             return dict(ok=True)
         raise ValueError("Unknown request.")
+
+
+def make_ladder():
+    """The private ladder (simulated on this PC) or the shared one (kept online), each with its own save."""
+    if online_wanted():
+        return OnlineLadder(os.path.join(data_dir(), "ladder_online.db"))
+    return Ladder()
+
+
+def switch_ladder(online):
+    """Swap between the private and the shared ladder without restarting the app."""
+    global LADDER
+    old = LADDER
+    c = old.current
+    if c and c["phase"] in ("found", "launching", "playing"):
+        raise ValueError("Finish your game first.")
+    if bool(online) == bool(old.online):
+        return old
+    with old.lock:
+        old.close_review()
+        old.sim.save()
+        settings = old.settings()
+        me = old.player()
+    set_online_wanted(online)
+    new = make_ladder()
+    new.store.set("settings", settings)
+    p = new.player()
+    if not p.get("onboarded"):
+        p["name"], p["race"] = me.get("name", "Player"), me.get("race", "terran")
+        new.save_player(p)
+    LADDER = new
+    log("switched to the", "shared" if online else "private", "ladder")
+    return new
 
 
 def background():
@@ -340,7 +383,7 @@ def main(open_window=True, port=None):
     except Exception:
         pass
     log(f"starting KuroLadder {VERSION} python {sys.version.split()[0]} root {app_root()}")
-    LADDER = Ladder()
+    LADDER = make_ladder()
     if os.environ.get("KL_NO_DISCORD") != "1":
         PRESENCE = discord_mod.Presence()
     if restarted and "--port" in sys.argv:
@@ -363,7 +406,7 @@ def main(open_window=True, port=None):
     httpd.daemon_threads = True
     with open(port_file(), "w") as f:
         f.write(str(port))
-    threading.Thread(target=background, daemon=True).start()
+    threading.Thread(target=background, daemon=True, name="kl-bg").start()
 
     def updates():
         while True:
