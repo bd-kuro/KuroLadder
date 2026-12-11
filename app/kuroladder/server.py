@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import discord as discord_mod
 from . import update as update_mod
+from . import learn as learn_mod
 from . import winutil
 from .core import LEAGUE_NAMES, MAP_NAMES, MAPS, VERSION, app_root, data_dir
 from .game import Ladder
@@ -175,6 +176,18 @@ class Handler(BaseHTTPRequestHandler):
             return out
         if name == "stats":
             return L.stats()
+        if name == "learn":
+            return learn_mod.CONTENT
+        if name == "learn_me":
+            return L.learn_view()
+        if name == "build_check":
+            m = L.match(int(q.get("id", 0)))
+            if not m:
+                raise ValueError("Match not found.")
+            out = L.learn_check(m["score"], q.get("build", ""))
+            if not out:
+                raise ValueError("Unknown build.")
+            return out
         if name == "events":
             return L.events_view()
         if name == "event":
@@ -205,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
         if name == "me":
             L.update_profile(b.get("name"), b.get("race"))
             return L.state()
+        if name == "learn_pick":
+            return L.learn_pick(b.get("matchup"), b.get("build"))
         if name == "settings":
             L.save_settings(b)
             return L.state()

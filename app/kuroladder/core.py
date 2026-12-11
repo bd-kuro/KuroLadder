@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.2.3"
+VERSION = "1.3.0"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.

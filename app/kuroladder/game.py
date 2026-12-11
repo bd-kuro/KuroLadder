@@ -11,7 +11,7 @@ import time
 
 from . import events as ev
 from . import replay as replay_mod
-from . import roster, winutil
+from . import learn, roster, winutil
 from .core import (GM_FLOOR, GM_SIZE, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name)
@@ -1108,7 +1108,14 @@ class Ladder:
                                                       "avg_unspent", "peak_army", "peak_sup", "peak_wrk")}
         graph = dict(me=[[s["t"], s.get("sup"), s.get("wrk"), s.get("army")] for s in me["samples"][::2]],
                      opp=[[s["t"], s.get("sup"), s.get("wrk"), s.get("army")] for s in opp["samples"][::2]])
+        marks = dict(wrk={}, sup={})
+        for smp in me["samples"]:
+            for key, field, top in (("wrk", "wrk", 90), ("sup", "sup", 200)):
+                for n in range(1, min(int(smp.get(field) or 0), top) + 1):
+                    marks[key].setdefault(str(n), smp["t"])
+        mu = learn.matchup(me.get("race"), opp.get("race"))
         return dict(duration=dur, source=source, me=slim(me), opp=slim(opp), checkpoints=checkpoints, final=final,
+                    marks=marks, learn_build=self.learn_state()["picks"].get(mu),
                     fights=fights, ref=ref, bench=bench, extras=extras, graph=graph,
                     opp_info=dict(ragequit=bool(bot.get("ragequit")), left=bool(bot.get("left")), cheese=bot.get("cheese"),
                                   level=c.get("level"), style=b["style"] if b else None,
@@ -1156,11 +1163,78 @@ class Ladder:
         total = self.store.one(f"SELECT COUNT(*) c FROM matches {where}", tuple(args))["c"]
         return dict(rows=rows, total=total)
 
+    # ------------------------------------------------------------------ learn tab
+    def learn_state(self):
+        st = self.store.get("learn", {}) or {}
+        st.setdefault("picks", {})
+        st.setdefault("best", {})
+        return st
+
+    def learn_pick(self, mu, bid):
+        if not re.fullmatch(r"[tzp]v[tzp]", str(mu or "")):
+            raise ValueError("Pick a matchup.")
+        st = self.learn_state()
+        if bid:
+            b = learn.CONTENT["builds"].get(bid)
+            if not b or learn.RACE_LETTER[b["race"]] != mu[0] or mu[2] not in b["vs"]:
+                raise ValueError("That build isn't for this matchup.")
+            st["picks"][mu] = bid
+        else:
+            st["picks"].pop(mu, None)
+        self.store.set("learn", st)
+        return self.learn_view()
+
+    def learn_check(self, score, bid):
+        me = score.get("me") or {}
+        marks = score.get("marks")
+        if not marks:       # games from before 1.3.0 only kept the 20-second graph
+            marks = dict(wrk={}, sup={})
+            for t, sup, wrk, _a in (score.get("graph") or {}).get("me") or []:
+                for key, v in (("wrk", wrk), ("sup", sup)):
+                    for n in range(1, int(v or 0) + 1):
+                        marks[key].setdefault(str(n), t)
+        return learn.check_build(bid, me, marks)
+
+    def learn_view(self):
+        p = self.player()
+        st = self.learn_state()
+        rows = self.store.q("SELECT id, ts, my_race, opp_race, outcome, stats FROM matches WHERE outcome IN ('win','loss') "
+                            "ORDER BY ts DESC LIMIT 60")
+        history = {}
+        for r in rows:
+            try:
+                sc = json.loads(r["stats"] or "{}")
+            except Exception:
+                continue
+            bid = sc.get("learn_build")
+            if not bid or bid not in learn.CONTENT["builds"]:
+                continue
+            chk = self.learn_check(sc, bid)
+            if not chk or not chk.get("ok"):
+                continue
+            h = history.setdefault(bid, dict(games=0, on_time=0, total=0, best={}, last=[]))
+            h["games"] += 1
+            h["on_time"] += chk["on_time"]
+            h["total"] += chk["total"]
+            for bn in chk["benches"]:
+                if bn["t"] is not None and (bn["label"] not in h["best"] or bn["t"] < h["best"][bn["label"]]):
+                    h["best"][bn["label"]] = bn["t"]
+            if len(h["last"]) < 5:
+                h["last"].append(dict(id=r["id"], ts=r["ts"], outcome=r["outcome"], on_time=chk["on_time"], total=chk["total"],
+                                      benches=[[bn["label"], bn["t"]] for bn in chk["benches"]]))
+        race = p.get("race") if p.get("race") in learn.RACE_LETTER else "terran"
+        return dict(picks=st["picks"], history=history, race=race, mmr=round(p.get("mmr") or 0),
+                    league=league_of(p.get("mmr") or 0)[0],
+                    ref={r_: learn.ref_rows(self.reference, r_) for r_ in ("terran", "zerg", "protoss")},
+                    mine=learn.my_numbers(self.stats()))
+
     def match(self, mid):
         r = self.store.one("SELECT * FROM matches WHERE id=?", (int(mid),))
         if not r:
             return None
         r["score"] = json.loads(r.pop("stats") or "{}")
+        bid = r["score"].get("learn_build")
+        r["build_check"] = self.learn_check(r["score"], bid) if bid in learn.CONTENT["builds"] else None
         r["map_name"] = MAP_NAMES.get(r["map"], r["map"])
         r["has_replay"] = bool(r["replay"]) and os.path.isfile(r["replay"])
         r["replay_file"] = os.path.basename(r["replay"]) if r["replay"] else None

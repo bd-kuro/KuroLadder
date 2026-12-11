@@ -1,7 +1,7 @@
 {
- "version": "1.2.3",
- "notes": "- Shared ladder grew to 1,500 bots\n- Bots now play like real people: pro hopefuls grind for hours, casuals show up now and then, and anyone can change their mind\n- Playing is what makes a bot better, with no fixed ceiling short of what a person can do",
+ "version": "1.3.0",
+ "notes": "New Learn tab: build orders, answers, a league-by-league path and a climb guide for all three races, based on PiG's free Bronze to GM series and updated for patch 5.0.17.\nPick a build for a matchup and every game in that matchup gets graded on its score screen: which steps were on time, and when you hit your worker benchmark.\nAny score screen can also be graded against any build from the new Build check panel.\nPractice buttons set up unranked against the kind of opponent each answer is for (cheesers, all-ins, harassers and more).\nBuild orders on the score screen now show the supply the game itself showed when each building went down.",
  "file": "update/KuroLadder_update.zip",
- "size": 360978,
- "sha256": "7f660d28826c7e38d419e88ebd06b475b2c35d9bdf95298e26c55988d5976b68"
+ "size": 397084,
+ "sha256": "98a3108acad14c750f790404a062f39387eec8ce8bddcfb0f55ad3fc8a5901a1"
 }

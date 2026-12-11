@@ -50,7 +50,7 @@ const leagueText = (r) => `<span class="lg-${esc(r.league)}">${esc(LNAME[r.leagu
 const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}`;
 
 /* ---------------------------------------------------------------- navigation */
-const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["events", "Tournaments"], ["profile/0", "Profile"], ["settings", "Settings"]];
+const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["settings", "Settings"]];
 function drawRail() {
   const st = S.state; const base = S.route.split("/")[0];
   $("#nav").innerHTML = NAV.map(([k, label]) => {
@@ -73,7 +73,7 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings }[name] || pagePlay;
     await fn(arg);
     $("#main").scrollTop = 0;
   } catch (e) { $("#page").innerHTML = `<div class="panel"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button></div>`; }
@@ -174,6 +174,7 @@ async function pagePlay() {
         <div class="panel feed"><h2>Just finished</h2>${feed}</div>
       </div>
     </div>`;
+  for (const [id, k] of [["#crace", "race"], ["#cstyle", "style"], ["#cmap", "map"]]) if ($(id) && S.custom[k]) $(id).value = S.custom[k];
   $("#races").onclick = (e) => { const r = e.target.dataset.race; if (r) { S.race = r; pagePlay(); } };
   $("#modes").onclick = (e) => { const m = e.target.dataset.mode; if (m) { S.mode = m; pagePlay(); } };
   $("#find").onclick = () => {
@@ -339,7 +340,8 @@ function cell(v, other, lowerBetter) {
   let cls = ""; if (other != null && v !== other) cls = (lowerBetter ? v < other : v > other) ? "win" : "";
   return `<td class="num ${cls}">${fmtNum(v)}</td>`;
 }
-async function pageMatch(id) {
+async function pageMatch(id, chkOverride) {
+  if (!S.learnC) S.learnC = await api("learn").catch(() => null);
   const m = await api("match?id=" + (+id)); const s = m.score || {}; const rt = s.rating || {}; const cur = S.state.current;
   const word = m.outcome === "win" ? "VICTORY" : m.outcome === "loss" ? "DEFEAT" : m.outcome === "tie" ? "TIE" : "NO RESULT";
   let ratingLine = "";
@@ -381,6 +383,7 @@ async function pageMatch(id) {
     <div class="row mb wrap"><button class="btn red" id="again">Next match</button><button class="btn" id="showrep" ${m.has_replay ? "" : "disabled"}>Show the replay file</button><button class="btn ghost" id="tg">${S.showGraph ? "Hide" : "Show"} supply graph</button>${oi.style_name ? `<span class="muted small">Opponent's style: <b>${esc(oi.style_name)}</b>${oi.cheese ? ", opened with " + esc(oi.cheese.replace("_", " ")) : ""}</span>` : ""}</div>
     <div class="panel mb" style="overflow-x:auto">${table}${S.showGraph && s.graph ? `<div class="mt">${gameChart(s.graph)}</div>` : ""}</div>
     <div class="tiles mb">${tiles}</div>
+    ${buildCheckPanel(m, chkOverride !== undefined ? chkOverride : m.build_check)}
     <div class="grid g3">
       <div class="panel"><h2>Fights</h2>${fights || `<div class="empty">No big fights.</div>`}${blocks ? `<h3 class="mt">Supply blocks</h3><div class="small muted">${blocks}</div>` : ""}</div>
       <div class="panel"><h2>Your build</h2>${build(me.build)}</div>
@@ -388,7 +391,10 @@ async function pageMatch(id) {
     </div>`;
   $("#again").onclick = () => { go("play"); };
   $("#showrep").onclick = () => api("show_replay", { id: m.id }).catch((e) => toast(e.message));
-  $("#tg").onclick = () => { S.showGraph = !S.showGraph; pageMatch(id); };
+  $("#tg").onclick = () => { S.showGraph = !S.showGraph; pageMatch(id, chkOverride); };
+  if ($("#bcsel")) $("#bcsel").onchange = async (e) => {
+    const v = e.target.value; if (!v) return pageMatch(id, null);
+    try { pageMatch(id, await api(`build_check?id=${m.id}&build=${encodeURIComponent(v)}`)); } catch (err) { toast(err.message); } };
   if ($("#closesc2")) $("#closesc2").onclick = async () => { await api("close_sc2", {}); S.state = null; await refreshState(); pageMatch(id); };
 }
 
@@ -625,3 +631,130 @@ function showOnboarding() {
 setInterval(() => { if (!S.flow && document.visibilityState === "visible") refreshState().catch(() => {}); }, 30000);
 setInterval(() => { fetch("/api/ping").catch(() => {}); }, 5000);
 render();
+
+/* ---------------------------------------------------------------- learn */
+const LEARN_TABS = [["start", "Start here"], ["path", "League path"], ["builds", "Build orders"], ["answers", "Answers"], ["climb", "Climb guide"]];
+const VS_NAME = { t: "Terran", z: "Zerg", p: "Protoss", any: "anyone" };
+function inlineMd(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>"); }
+function md(text) {
+  const out = []; let list = null, sub = null, ol = null;
+  const close = () => { if (sub) { list.push(`<ul>${sub.join("")}</ul>`); sub = null; } if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; } if (ol) { out.push(`<ol>${ol.join("")}</ol>`); ol = null; } };
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    let m;
+    if ((m = line.match(/^  - (.*)/)) && list) { (sub = sub || []).push(`<li>${inlineMd(m[1])}</li>`); continue; }
+    if ((m = line.match(/^- (.*)/))) { if (sub) { list.push(`<ul>${sub.join("")}</ul>`); sub = null; } if (ol) close(); (list = list || []).push(`<li>${inlineMd(m[1])}</li>`); continue; }
+    if ((m = line.match(/^\d+\. (.*)/))) { if (list) close(); (ol = ol || []).push(`<li>${inlineMd(m[1])}</li>`); continue; }
+    close();
+    if (line.trim()) out.push(`<p>${inlineMd(line)}</p>`);
+  }
+  close();
+  return `<div class="prose">${out.join("")}</div>`;
+}
+const LEAGUE_ORDER = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"];
+
+async function pageLearn(arg) {
+  if (!S.learnC) S.learnC = await api("learn");
+  const C = S.learnC; const me = await api("learn_me");
+  S.learn = S.learn || { race: me.race, build: null, vs: "any" };
+  const tab = LEARN_TABS.some(([k]) => k === arg) ? arg : "start";
+  const race = S.learn.race; const R = C.races[race]; const rl = race[0];
+  const raceSeg = `<div class="seg">${["terran", "zerg", "protoss"].map((r) => `<button class="${r === race ? "on" : ""}" data-lrace="${r}">${cap(r)}</button>`).join("")}</div>`;
+  const tabs = `<div class="tabs">${LEARN_TABS.map(([k, l]) => `<button class="${k === tab ? "on" : ""}" onclick="go('learn/${k}')">${l}</button>`).join("")}</div>`;
+  let body = "";
+  const myLeague = me.league || "bronze";
+  if (tab === "start") {
+    body = `<div class="panel mb"><h2>${esc(R.name)}: the plan</h2>${md(R.style)}</div>
+      <div class="grid g2e">${C.basics.concat(R.basics).map((b) => `<div class="panel"><h2>${esc(b.title)}</h2>${md(b.text)}</div>`).join("")}</div>
+      <div class="panel mt"><h2>What changed since the videos</h2>${md(C.patch.note)}${md(C.patch.changes[race].map((x) => "- " + x).join("\n"))}</div>`;
+  } else if (tab === "path") {
+    body = R.stages.map((st) => {
+      const here = st.leagues.includes(myLeague);
+      const builds = st.builds.map((b) => `<button class="btn ghost" onclick="learnBuild('${b}')">${esc(C.builds[b].name)}</button>`).join("");
+      const ans = st.answers.map((a) => `<span class="badge">${esc(C.answers[a].title)}</span>`).join(" ");
+      return `<div class="panel mb ${here ? "red" : ""}"><div class="row spread"><h2 style="margin:0">${esc(st.title)}</h2>${here ? `<span class="badge red">You are here</span>` : ""}</div>
+        <div class="row gap6 mt8 mb">${st.leagues.map((l) => `<span class="lg-${l} small"><b>${LNAME[l]}</b></span>`).join(" ")}</div>
+        ${md(st.focus.map((f) => "- " + f).join("\n"))}
+        ${builds ? `<h3 class="mt">Builds for this stage</h3><div class="row wrap gap6">${builds}</div>` : ""}
+        ${ans ? `<h3 class="mt">Answers to learn here</h3><div class="row wrap gap6">${ans}</div>` : ""}</div>`;
+    }).join("");
+  } else if (tab === "builds") {
+    const ids = Object.keys(C.builds).filter((k) => C.builds[k].race === race);
+    if (!ids.includes(S.learn.build)) S.learn.build = ids.find((k) => Object.values(me.picks).includes(k)) || ids[0];
+    const b = C.builds[S.learn.build]; const bid = S.learn.build;
+    const list = R.stages.map((st) => { const own = ids.filter((k) => C.builds[k].stage === st.id); return own.length ? `<h3 class="mt">${esc(st.title.split(":")[0])}</h3>` + own.map((k) => {
+      const used = Object.entries(me.picks).filter(([, v]) => v === k).map(([mu]) => mu.toUpperCase());
+      return `<a class="blist ${k === bid ? "on" : ""}" onclick="learnBuild('${k}')"><b>${esc(C.builds[k].name)}</b>${used.length ? `<span class="badge red">${used.join(", ")}</span>` : ""}</a>`; }).join("") : ""; }).join("");
+    const steps = b.steps.map((s) => `<tr><td class="num when">${esc(s[0])}</td><td><b>${inlineMd(s[1])}</b>${s[2] ? `<div class="small muted">${s[2].map(inlineMd).join("<span class='dim'> then </span>")}</div>` : ""}</td></tr>`).join("");
+    const picks = b.vs.map((v) => { const mu = rl + "v" + v; const on = me.picks[mu] === bid;
+      return `<button class="btn ${on ? "red" : ""}" data-pick="${mu}" data-on="${on ? 1 : 0}">${on ? "Practising" : "Practise"} vs ${VS_NAME[v]}</button>`; }).join("");
+    const h = me.history[bid];
+    const hist = !h ? `<p class="muted small">Pick a matchup above and play. Every game in that matchup gets graded against this build on its score screen, and your best times show up here.</p>`
+      : `<div class="tiles mb">${tileL(h.games, "games graded")}${tileL(Math.round((100 * h.on_time) / Math.max(1, h.total)) + "%", "steps on time")}${Object.entries(h.best).map(([k, v]) => tileL(fmtDur(v), "best: " + k)).join("")}</div>
+        <table><tbody>${h.last.map((g) => `<tr class="click" onclick="go('match/${g.id}')"><td class="${g.outcome}">${g.outcome === "win" ? "Win" : "Loss"}</td><td class="num">${g.on_time} of ${g.total} on time</td><td class="num muted">${g.benches.map(([l, t]) => `${esc(l)} ${t == null ? "not reached" : fmtDur(t)}`).join(", ")}</td><td class="r muted small">${ago(g.ts)}</td></tr>`).join("")}</tbody></table>`;
+    const bench = (b.bench || []).map((x) => `<div class="small"><b>${esc(x.label)}</b>${x.ref ? ` by ${fmtDur(x.ref)}` : ""}${x.note ? `<span class="muted">. ${esc(x.note)}</span>` : ""}</div>`).join("");
+    body = `<div class="grid learnb"><div class="panel blistp">${list}</div><div>
+      <div class="panel mb"><div class="row spread wrap"><h2 style="margin:0">${esc(b.name)}</h2><span class="muted small">${esc(b.source || "")}</span></div>
+        <p class="muted">${inlineMd(b.summary)}</p><div class="row wrap gap6">${picks}</div></div>
+      <div class="panel mb"><h2>Build order</h2><table class="steps"><tbody>${steps}</tbody></table>
+        ${b.attack ? `<h3 class="mt">When to attack</h3><p>${inlineMd(b.attack)}</p>` : ""}${b.scout ? `<h3 class="mt">Scouting</h3><p>${inlineMd(b.scout)}</p>` : ""}
+        ${b.notes ? `<h3 class="mt">Notes</h3>${md(b.notes.map((n) => "- " + n).join("\n"))}` : ""}${bench ? `<h3 class="mt">Benchmarks</h3>${bench}` : ""}</div>
+      <div class="panel"><h2>Your games with this build</h2>${hist}</div></div></div>`;
+  } else if (tab === "answers") {
+    const vs = S.learn.vs;
+    const ids = Object.keys(C.answers).filter((k) => C.answers[k].race === race && (vs === "any" || C.answers[k].vs === vs || C.answers[k].vs === "any"));
+    const seg = `<div class="seg mb">${["any", "t", "z", "p"].map((v) => `<button class="${v === vs ? "on" : ""}" data-lvs="${v}">${v === "any" ? "All" : "vs " + VS_NAME[v]}</button>`).join("")}</div>`;
+    body = seg + `<div class="grid g2e">${ids.map((k) => { const a = C.answers[k];
+      const vsr = a.vs === "any" ? "" : { t: "terran", z: "zerg", p: "protoss" }[a.vs];
+      return `<div class="panel"><div class="row spread"><h2 style="margin:0">${esc(a.title)}</h2><span class="badge">${a.vs === "any" ? "any matchup" : rl.toUpperCase() + "v" + a.vs.toUpperCase()}</span></div>
+        <p class="muted mt8"><b>How you spot it:</b> ${inlineMd(a.tell)}</p>${md(a.do.map((d) => "- " + d).join("\n"))}
+        ${a.style ? `<button class="btn ghost mt8" onclick="learnPractice('${a.style}','${vsr}')">Practise against ${esc(C.practice[a.style].split(":")[0].toLowerCase())}</button>` : ""}</div>`; }).join("")}</div>`;
+  } else {
+    const mine = me.mine || {}; const ref = me.ref[race] || [];
+    const n = (v) => (v == null ? "–" : Math.round(v).toLocaleString("en-US"));
+    const refT = `<table><thead><tr><th></th><th class="r">Workers at 6:00</th><th class="r">Supply at 8:00</th><th class="r">Unspent at 6:00</th></tr></thead><tbody>
+      <tr class="me"><td><b>You</b> <span class="muted small">(your last ${mine.games || 0} games, any race)</span></td><td class="r num"><b>${n(mine.wrk6)}</b></td><td class="r num"><b>${n(mine.sup8)}</b></td><td class="r num"><b>${n(mine.unspent)}</b><span class="dim small"> avg</span></td></tr>
+      ${ref.map((r) => `<tr><td><span class="lg-${r.league}">${esc(r.label)}</span>${r.same_race ? "" : ` <span class="dim small">all races</span>`}</td><td class="r num">${n(r.wrk6)}</td><td class="r num">${n(r.sup8)}</td><td class="r num">${n(r.unsp6)}</td></tr>`).join("")}</tbody></table>`;
+    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
+      + C.climb.map((c) => { const here = c.league === myLeague || (myLeague === "grandmaster" && c.league === "masters");
+        return `<div class="panel mb ${here ? "red" : ""}"><div class="row spread"><h2 style="margin:0"><span class="lg-${c.league}">${LNAME[c.league]}</span> <span class="dim">to</span> <span class="lg-${c.to}">${LNAME[c.to]}</span></h2>${here ? `<span class="badge red">You are here</span>` : ""}</div>
+        <p class="muted mt8">${inlineMd(c.why)}</p>${md(c.fix.map((f) => "- " + f).join("\n"))}
+        <div class="row wrap gap6 mt8"><span class="small muted">Practise against:</span>${c.practice.map((p) => `<button class="btn ghost" onclick="learnPractice('${p}','')">${esc(C.practice[p].split(":")[0])}</button>`).join("")}</div></div>`; }).join("");
+  }
+  const credit = `<div class="credit small muted">${esc(C.credit.text)} ${C.credit.links.slice(0, 3).map(([t, u]) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`).join(", ")}.</div>`;
+  $("#page").innerHTML = `<div class="row spread wrap"><div><h1>Learn</h1><p class="sub">Build orders, answers and a league-by-league plan, based on PiG's Bronze to GM series. Patch ${esc(C.patch.name)}.</p></div>${raceSeg}</div>
+    ${tabs}${body}${credit}`;
+  document.querySelectorAll("[data-lrace]").forEach((b) => (b.onclick = () => { S.learn.race = b.dataset.lrace; S.learn.build = null; pageLearn(tab); }));
+  document.querySelectorAll("[data-lvs]").forEach((b) => (b.onclick = () => { S.learn.vs = b.dataset.lvs; pageLearn(tab); }));
+  document.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = async () => {
+    try { await api("learn_pick", { matchup: b.dataset.pick, build: b.dataset.on === "1" ? "" : S.learn.build }); pageLearn(tab); } catch (e) { toast(e.message); } }));
+}
+const tileL = (v, k) => `<div class="tile"><div class="v num">${esc(v)}</div><div class="k">${esc(k)}</div></div>`;
+function learnBuild(id) { S.learn = S.learn || {}; S.learn.race = S.learnC.builds[id].race; S.learn.build = id; if (S.route === "learn/builds") pageLearn("builds"); else go("learn/builds"); }
+function learnPractice(style, race) {
+  const p = S.state && S.state.player; S.mode = "unranked";
+  S.custom = { mmr: Math.round((p && (p.mmr || p.hidden_mmr)) || 2700), race: race || "", style, map: "" };
+  toast("Unranked is set up with that opponent type. Press Find match when you're ready.");
+  go("play");
+}
+
+function buildCheckPanel(m, chk) {
+  const C = S.learnC; const s = m.score || {};
+  const mu = (m.my_race || "?")[0] + "v" + (m.opp_race || "?")[0];
+  const opts = C ? Object.entries(C.builds).filter(([, b]) => b.race === m.my_race && b.vs.includes((m.opp_race || "?")[0])) : [];
+  if (!chk && !opts.length) return "";
+  const sel = opts.length ? `<select id="bcsel"><option value="">Grade against a build…</option>${opts.map(([k, b]) => `<option value="${k}" ${chk && chk.id === k ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>` : "";
+  if (!chk) return `<div class="panel mb"><div class="row spread wrap"><h2 style="margin:0">Build check</h2>${sel}</div><p class="muted small mt8">Pick a build to see how this game's opening compared. To grade every ${mu.toUpperCase()} game automatically, choose a build on the Learn tab.</p></div>`;
+  if (!chk.ok) return `<div class="panel mb"><div class="row spread wrap"><h2 style="margin:0">Build check</h2>${sel}</div><p class="muted">${esc(chk.error)}</p></div>`;
+  const word = { ok: "on time", late: "late", early: "early", missing: "not built" };
+  const items = chk.items.map((i) => {
+    const target = i.target != null ? `at ${i.target}` : i.target_t != null ? `by ${fmtDur(i.target_t)}` : "";
+    const got = i.status === "missing" ? "" : `${fmtDur(i.t)}, ${i.supply} supply`;
+    const diff = i.diff != null && i.status !== "ok" ? (i.target != null ? ` (${signed(i.diff)} supply)` : ` (${signed(Math.round(i.diff))}s)`) : "";
+    return `<div class="bc ${i.status}${i.order === false ? " ooo" : ""}"><b>${esc(i.label)}</b><span class="muted small">${target}</span><span class="num small">${got}</span><span class="st">${word[i.status]}${diff}${i.order === false ? ", out of order" : ""}</span></div>`; }).join("");
+  const benches = chk.benches.map((b) => tileL(b.t == null ? "not reached" : fmtDur(b.t), b.label + (b.ref ? ` (target ${fmtDur(b.ref)})` : ""))).join("");
+  return `<div class="panel mb"><div class="row spread wrap"><h2 style="margin:0">Build check: ${esc(chk.name)}</h2>${sel}</div>
+    <p class="muted small mt8">${chk.on_time} of ${chk.total} steps on time and in order. ${chk.early_blocks ? `Supply blocked ${chk.early_blocks} time${chk.early_blocks > 1 ? "s" : ""} before 7:00 (${chk.early_block_s}s).` : "No supply blocks before 7:00."} Timing uses the supply when each building was placed, within 2 either side.</p>
+    ${benches ? `<div class="tiles fill mb">${benches}</div>` : ""}<div class="bcl">${items}</div>
+    <p class="small mt8"><a class="link" onclick="learnBuild('${chk.id}')">Open this build order</a></p></div>`;
+}

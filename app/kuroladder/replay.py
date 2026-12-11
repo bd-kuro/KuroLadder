@@ -104,6 +104,25 @@ def peek(path):
         return None
 
 
+def _fix_build_supply(pl):
+    """Each build step first got the supply of the last stats sample before it, which trails by a few
+    seconds. Read it between the samples on either side instead, so it matches the in-game counter."""
+    smp = pl["samples"]
+    if len(smp) < 2:
+        return
+    j = 0
+    for x in pl["build"]:
+        t = x[0]
+        while j + 1 < len(smp) and smp[j + 1]["t"] <= t:
+            j += 1
+        a = smp[j]
+        b = smp[j + 1] if j + 1 < len(smp) else None
+        if b is None or a["t"] > t or b["t"] - a["t"] > 20:
+            continue
+        f = (t - a["t"]) / max(1e-6, b["t"] - a["t"])
+        x[2] = int(round(a["sup"] + (b["sup"] - a["sup"]) * f))
+
+
 def _parse(path):
     _ensure_imp()
     import mpyq
@@ -205,6 +224,7 @@ def _parse(path):
     out = []
     for pid in sorted(players):
         pl = players[pid]
+        _fix_build_supply(pl)
         if pl["_bstart"] is not None and pl["_last"] is not None and pl["_last"] - pl["_bstart"] >= 9:
             pl["blocks"].append([round(pl["_bstart"]), round(pl["_last"] - pl["_bstart"])])
         unsp = [s["min"] + s["gas"] for s in pl["samples"] if s["t"] > 60]
