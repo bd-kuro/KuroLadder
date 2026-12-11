@@ -1,0 +1,257 @@
+"""Shared constants, league math, rating math and the database."""
+
+import json
+import math
+import os
+import re
+import sqlite3
+import threading
+import time
+
+APP_NAME = "KuroLadder"
+VERSION = "1.0.1"
+
+# --------------------------------------------------------------------------- leagues
+# Your rank IS your MMR: cross a line and the league changes right away, up or down.
+# Lines match the MMR bins the bots were tuned against.
+LEAGUES = [
+    ("bronze", "Bronze", 0, 1700),
+    ("silver", "Silver", 1700, 2300),
+    ("gold", "Gold", 2300, 2800),
+    ("platinum", "Platinum", 2800, 3300),
+    ("diamond", "Diamond", 3300, 4400),
+    ("masters", "Masters", 4400, 99999),
+]
+GM_SIZE = 50          # Grandmaster = the top 50 MMRs on the ladder (must be Masters MMR)
+GM_FLOOR = 5000          # nobody is Grandmaster below this, however empty the top is
+MASTERS_TIER_TOP = 5400     # for splitting Masters into 3 tiers
+LEAGUE_ORDER = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"]
+LEAGUE_NAMES = {k: n for k, n, _, _ in LEAGUES}
+LEAGUE_NAMES["grandmaster"] = "Grandmaster"
+
+# Starting ladder: 1000 bots. GM is the smallest league; the top tapers Diamond > Masters > GM.
+POPULATION = [
+    ("bronze", 76, 1050, 1700),
+    ("silver", 180, 1700, 2300),
+    ("gold", 228, 2300, 2800),
+    ("platinum", 209, 2800, 3300),
+    ("diamond", 171, 3300, 4400),
+    ("masters", 86, 4400, 5350),
+    ("grandmaster", 50, 5350, 6750),
+]
+
+PRETTY_MAPS = {"LeyLines": "Ley Lines", "LastFantasy": "Last Fantasy", "AbyssalReef": "Abyssal Reef",
+               "GoldenAura": "Golden Aura", "HardLead": "Hard Lead", "SiteDelta": "Site Delta"}
+
+
+def map_display_name(key: str) -> str:
+    """'LeyLinesAIE_v3' -> 'Ley Lines', 'Equilibrium513AIE' -> 'Equilibrium', 'PylonLE' -> 'Pylon'."""
+    base = re.sub(r"(_v\d+)$", "", key)
+    base = re.sub(r"(AIE|LE)$", "", base)
+    base = re.sub(r"(\d{3}(V\d)?)$", "", base)
+    return PRETTY_MAPS.get(base) or re.sub(r"(?<=[a-z])(?=[A-Z])", " ", base) or key
+
+
+def scan_maps():
+    """Every .SC2Map in the app's maps folder is in the pool. Drop more in to add them."""
+    folder = os.path.join(os.environ.get("KL_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "maps")
+    try:
+        found = sorted(f[:-7] for f in os.listdir(folder) if f.lower().endswith(".sc2map"))
+    except OSError:
+        found = []
+    return found or ["PersephoneLE", "PylonLE", "TorchesLE"]
+
+
+MAPS = scan_maps()
+MAP_NAMES = {m: map_display_name(m) for m in MAPS}
+RACES = ["terran", "zerg", "protoss"]
+RACE_LETTER = {"terran": "T", "zerg": "Z", "protoss": "P", "random": "R"}
+
+PLACEMENTS = 5
+RATING_SCALE = 600.0      # 200 MMR better = about 68% to win, 400 = about 82%
+K_BASE = 44.0             # an even game moves about 22 MMR
+START_MMR = 2600.0        # every account starts here, hidden, until placements are done
+
+
+def provisional_k(games_this_season: int, season_no: int = 0) -> float:
+    """How far one game moves a rating. New accounts swing hard and settle over ~40 games;
+    in later seasons the early-season swing is much smaller because MMR carries over."""
+    boost = 3.5 if season_no <= 0 else 1.0
+    return K_BASE * (1.0 + boost * math.exp(-games_this_season / 12.0))
+
+
+def league_of(mmr: float, gm: bool = False):
+    """(league key, tier 1-3 or 0 for GM) for an MMR. gm=True when this entry is in the top 50."""
+    if gm and mmr >= GM_FLOOR:
+        return "grandmaster", 0
+    for key, _, lo, hi in LEAGUES:
+        if mmr < hi:
+            top = hi if key != "masters" else MASTERS_TIER_TOP
+            span = (top - lo) / 3.0
+            if key == "bronze":
+                lo, span = 1100, (1700 - 1100) / 3.0
+            pos = (mmr - lo) / span
+            tier = 3 if pos < 1 else (2 if pos < 2 else 1)
+            return key, tier
+    return "masters", 1
+
+
+def league_label(mmr: float, gm: bool = False) -> str:
+    key, tier = league_of(mmr, gm)
+    return LEAGUE_NAMES[key] + (f" {tier}" if tier else "")
+
+
+def expected(ra: float, rb: float) -> float:
+    return 1.0 / (1.0 + 10 ** (-(ra - rb) / RATING_SCALE))
+
+
+def k_factor(games_this_season: int, placement: bool = False, season_no: int = 0) -> float:
+    """The player's version of provisional_k (a little calmer: you told us your league)."""
+    return K_BASE * (1.0 + (1.6 if season_no <= 0 else 1.0) * math.exp(-games_this_season / 8.0))
+
+
+def rating_delta(r_me: float, r_opp: float, won: float, k: float) -> float:
+    return k * (won - expected(r_me, r_opp))
+
+
+def season_bounds(ts: float):
+    """Seasons are calendar months in local time. Returns (key 'YYYY-MM', start ts, end ts)."""
+    lt = time.localtime(ts)
+    start = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+    y, m = (lt.tm_year + 1, 1) if lt.tm_mon == 12 else (lt.tm_year, lt.tm_mon + 1)
+    end = time.mktime((y, m, 1, 0, 0, 0, 0, 0, -1))
+    return f"{lt.tm_year:04d}-{lt.tm_mon:02d}", start, end
+
+
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+
+
+def season_name(key: str, number=None) -> str:
+    y, m = key.split("-")
+    month = f"{MONTHS[int(m) - 1]} {y}"
+    return month if number is None else f"Season {number} ({month})"
+
+
+# --------------------------------------------------------------------------- paths
+def app_root() -> str:
+    """Folder that holds app/, maps/, data/ (two levels above this file)."""
+    return os.environ.get("KL_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def data_dir() -> str:
+    """Where the ladder, replays and logs live. On Windows that is %LOCALAPPDATA%\\KuroLadder, so
+    your progress survives unzipping a newer version of the app and never sits in a synced folder."""
+    d = os.environ.get("KL_DATA")
+    if not d:
+        local = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
+        d = os.path.join(local, APP_NAME) if local else os.path.join(app_root(), "data")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+# --------------------------------------------------------------------------- database
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS bots (
+    id INTEGER PRIMARY KEY, name TEXT, clan TEXT, country TEXT, race TEXT, style TEXT, manner TEXT,
+    talk REAL, panic REAL, tilt REAL, gg TEXT,
+    skill REAL, mmr REAL, peak REAL, season_peak REAL,
+    wins INTEGER, losses INTEGER, s_wins INTEGER, s_losses INTEGER, streak INTEGER,
+    activity REAL, tz INTEGER, night REAL, trend REAL, form REAL,
+    off_t REAL, off_z REAL, off_p REAL, fav_map TEXT, bad_map TEXT,
+    last_played REAL, joined TEXT, retired INTEGER DEFAULT 0, extra TEXT
+);
+CREATE TABLE IF NOT EXISTS matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, season TEXT, kind TEXT, event_id INTEGER,
+    opp_id INTEGER, opp_name TEXT, opp_race TEXT, opp_mmr REAL, opp_style TEXT,
+    my_race TEXT, map TEXT, outcome TEXT, reason TEXT,
+    mmr_before REAL, mmr_after REAL, delta REAL, placement INTEGER, duration INTEGER,
+    replay TEXT, stats TEXT
+);
+CREATE TABLE IF NOT EXISTS sim_games (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, a INTEGER, b INTEGER, winner INTEGER,
+    map TEXT, dur INTEGER, a_mmr REAL, b_mmr REAL, delta REAL, note TEXT,
+    a_race TEXT, b_race TEXT, a_after REAL, b_after REAL
+);
+CREATE INDEX IF NOT EXISTS sim_a ON sim_games(a, ts);
+CREATE INDEX IF NOT EXISTS sim_b ON sim_games(b, ts);
+CREATE INDEX IF NOT EXISTS sim_ts ON sim_games(ts);
+CREATE TABLE IF NOT EXISTS seasons (key TEXT PRIMARY KEY, summary TEXT);
+CREATE TABLE IF NOT EXISTS friends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, rating REAL, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0,
+    added REAL, last_ts REAL
+);
+CREATE TABLE IF NOT EXISTS seen_replays (path TEXT PRIMARY KEY, mtime REAL, used INTEGER);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, name TEXT, created REAL, finished REAL,
+    status TEXT, season TEXT, state TEXT
+);
+"""
+
+
+class Store:
+    """One sqlite file. All access goes through one lock (the app is small and local)."""
+
+    def __init__(self, path: str | None = None):
+        self.path = path or os.path.join(data_dir(), "ladder.db")
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript(SCHEMA)
+
+    def get(self, key, default=None):
+        with self.lock:
+            row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    def set(self, key, value):
+        with self.lock:
+            self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (key, json.dumps(value)))
+
+    def q(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def one(self, sql, args=()):
+        with self.lock:
+            r = self.db.execute(sql, args).fetchone()
+        return dict(r) if r else None
+
+    def run(self, sql, args=()):
+        with self.lock:
+            cur = self.db.execute(sql, args)
+            return cur.lastrowid
+
+    def many(self, sql, rows):
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                self.db.executemany(sql, rows)
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def close(self):
+        with self.lock:
+            try:
+                self.db.close()
+            except Exception:
+                pass
+
+
+def clamp(v, lo, hi):
+    return lo if v < lo else hi if v > hi else v
+
+
+def fmt_time(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def logistic(x: float) -> float:
+    return 1.0 / (1.0 + math.exp(-x))

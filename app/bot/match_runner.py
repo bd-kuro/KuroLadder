@@ -1,0 +1,801 @@
+"""
+KuroLadder match runner. Started by the app as its own process for every game:
+
+    python match_runner.py <config.json>
+
+It starts two StarCraft II clients (the bot's small hidden one first, then the player's in
+true fullscreen), plays the game, records the player's numbers for the score screen, saves a
+dated replay, and writes a result file the app picks up.
+
+Modes (config["mode"]):
+    human      the real thing
+    idle_test  the "human" seat is an API client that does nothing (tests the whole flow headless)
+    bot_test   bot vs bot, not realtime (tuning / regression tests)
+"""
+
+import asyncio
+import json
+import os
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+CFG = {}
+STATUS = {"phase": "starting", "message": "", "game_time": 0, "updated": 0}
+
+
+def write_json(path, data):
+    if not path:
+        return
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def set_status(phase=None, message=None, **extra):
+    if phase:
+        STATUS["phase"] = phase
+    if message is not None:
+        STATUS["message"] = message
+    STATUS.update(extra)
+    STATUS["updated"] = time.time()
+    STATUS["pid"] = os.getpid()
+    write_json(CFG.get("status_path"), STATUS)
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+# --------------------------------------------------------------------------- Windows helpers
+_U32 = None
+
+
+def _user32():
+    """user32 with proper 64-bit argument types (window handles must not be truncated)."""
+    global _U32
+    if _U32 is None:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.IsWindowVisible.restype = wintypes.BOOL
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        u.SetWindowPos.restype = wintypes.BOOL
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.SetForegroundWindow.restype = wintypes.BOOL
+        u.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_void_p]
+        u.keybd_event.restype = None
+        u.IsIconic.argtypes = [wintypes.HWND]
+        u.IsIconic.restype = wintypes.BOOL
+        u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.ShowWindow.restype = wintypes.BOOL
+        u.BringWindowToTop.argtypes = [wintypes.HWND]
+        u.BringWindowToTop.restype = wintypes.BOOL
+        u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        u.AttachThreadInput.restype = wintypes.BOOL
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetWindowRect.restype = wintypes.BOOL
+        u.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u.GetSystemMetrics.restype = ctypes.c_int
+        u.SetActiveWindow.argtypes = [wintypes.HWND]
+        u.SetActiveWindow.restype = wintypes.HWND
+        _U32 = u
+    return _U32
+
+
+def win_windows_of(pid):
+    """Top-level visible windows that belong to a process id."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = _user32()
+    out = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        wpid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+        if wpid.value == pid and user32.IsWindowVisible(hwnd):
+            out.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return out
+
+
+def win_tuck_away(pid, x, y):
+    """Push the bot's window to the bottom of the window stack without ever focusing it."""
+    try:
+        user32 = _user32()
+        HWND_BOTTOM, SWP_NOSIZE, SWP_NOACTIVATE = 1, 0x0001, 0x0010
+        for hwnd in win_windows_of(pid):
+            user32.SetWindowPos(hwnd, HWND_BOTTOM, int(x), int(y), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)
+        return True
+    except Exception as e:
+        log("tuck window failed:", e)
+        return False
+
+
+def win_main_window(pid):
+    """The biggest visible window of a process (the game itself)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = _user32()
+    best, area = None, -1
+    for hwnd in win_windows_of(pid):
+        r = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            a = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+            if a > area:
+                best, area = hwnd, a
+    return best
+
+
+def win_focus(pid):
+    """Give the player's game the keyboard and mouse. A fullscreen game that starts without focus
+    sits there half-alive until you alt+enter out and back in, so this is done properly: restore
+    it if minimized, join the foreground window's input queue (the only way Windows lets a
+    background program hand over focus), then bring it to the front."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = _user32()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        hwnd = win_main_window(pid)
+        if not hwnd:
+            return False
+        fg = user32.GetForegroundWindow()
+        if fg == hwnd and not user32.IsIconic(hwnd):
+            return True
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)                      # SW_RESTORE
+        me = kernel32.GetCurrentThreadId()
+        fg_thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        target_thread = user32.GetWindowThreadProcessId(hwnd, None)
+        attached = []
+        for t in {fg_thread, target_thread}:
+            if t and t != me and user32.AttachThreadInput(me, t, True):
+                attached.append(t)
+        try:
+            user32.keybd_event(0x12, 0, 0, None)            # Alt tap unlocks SetForegroundWindow
+            user32.keybd_event(0x12, 0, 2, None)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+        finally:
+            for t in attached:
+                user32.AttachThreadInput(me, t, False)
+        return user32.GetForegroundWindow() == hwnd
+    except Exception as e:
+        log("focus failed:", e)
+        return False
+
+
+def win_diag(pid):
+    """What the player's game window looks like right now (for the setup test and the log)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = _user32()
+        hwnd = win_main_window(pid)
+        if not hwnd:
+            return dict(window=False)
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        w, h = r.right - r.left, r.bottom - r.top
+        return dict(window=True, size=[w, h], pos=[r.left, r.top], screen=[sw, sh], minimized=bool(user32.IsIconic(hwnd)),
+                    focused=(win_foreground_pid() == pid), covers_screen=(w >= sw and h >= sh))
+    except Exception as e:
+        return dict(error=str(e))
+
+
+def win_foreground_pid():
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = _user32()
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+        return pid.value
+    except Exception:
+        return None
+
+
+def win_mute(pid):
+    """Mute one process in the Windows volume mixer (the bot's copy of the game)."""
+    try:
+        import comtypes
+        from pycaw.pycaw import AudioUtilities
+        comtypes.CoInitialize()
+        done = False
+        for session in AudioUtilities.GetAllSessions():
+            if session.Process and session.Process.pid == pid:
+                session.SimpleAudioVolume.SetMute(1, None)
+                done = True
+        return done
+    except Exception as e:
+        log("mute skipped:", e)
+        return False
+
+
+async def window_keeper(bot_pid, human_pid, bot_xy):
+    """For the whole game: keep the bot's window buried and muted. If it ever steals focus,
+    hand focus straight back to the player's game."""
+    if sys.platform != "win32":
+        return
+    muted = False
+    t0 = time.time()
+    held = 0            # consecutive checks the player's game has had focus
+    settled = False
+    diag = []
+    while True:
+        try:
+            win_tuck_away(bot_pid, *bot_xy)
+            if not muted and CFG.get("mute_bot", True):
+                muted = win_mute(bot_pid)
+            if human_pid:
+                fg = win_foreground_pid()
+                if not settled:
+                    # Until the game has clearly got focus (or 75 s pass), keep handing it over.
+                    if fg == human_pid:
+                        held += 1
+                    else:
+                        held = 0
+                        win_focus(human_pid)
+                    d = win_diag(human_pid)
+                    d["t"] = round(time.time() - t0, 1)
+                    if not diag or any(diag[-1].get(k) != d.get(k) for k in ("focused", "minimized", "size", "window")):
+                        diag.append(d)
+                        STATUS["diag"] = diag[-12:]
+                        log("game window:", d)
+                    if (held >= 8 and STATUS.get("phase") == "in_game") or time.time() - t0 > 75:
+                        settled = True
+                elif fg == bot_pid:
+                    win_focus(human_pid)
+        except Exception:
+            pass
+        await asyncio.sleep(0.5 if not settled else (1.0 if time.time() - t0 < 90 else 4.0))
+
+
+# --------------------------------------------------------------------------- settings file care
+DISPLAY_KEYS = ("displaymode", "width", "height", "windowstate", "windowx", "windowy", "refreshrate",
+                "windowwidth", "windowheight", "allowwindowrestore")
+
+
+def read_vars(path):
+    out, order = {}, []
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f.read().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                out[k] = v
+                order.append(k)
+    return out, order
+
+
+def backup_variables(path, backup):
+    try:
+        if path and os.path.isfile(path):
+            with open(path, "rb") as f:
+                data = f.read()
+            with open(backup, "wb") as f:
+                f.write(data)
+            return True
+    except Exception as e:
+        log("settings backup failed:", e)
+    return False
+
+
+def restore_display_settings(path, backup, force=None):
+    """After the game: keep whatever the player changed in the options menu, but put the display
+    lines (fullscreen, resolution, refresh rate) back exactly as they were before the bot's small
+    windowed client ran. If the file vanished or got truncated, put the whole backup back."""
+    try:
+        if not (path and backup and os.path.isfile(backup)):
+            return "no backup"
+        old, _ = read_vars(backup)
+        if not os.path.isfile(path) or os.path.getsize(path) < 200:
+            with open(backup, "rb") as f:
+                data = f.read()
+            with open(path, "wb") as f:
+                f.write(data)
+            return "restored whole file"
+        new, order = read_vars(path)
+        changed = []
+        for k in DISPLAY_KEYS:
+            if k in old and new.get(k) != old[k]:
+                new[k] = old[k]
+                changed.append(k)
+                if k not in order:
+                    order.append(k)
+        for k, v in (force or {}).items():
+            if new.get(k) != v:
+                new[k] = v
+                changed.append(k)
+                if k not in order:
+                    order.append(k)
+        # settings the player has but the game dropped while running windowed
+        for k, v in old.items():
+            if k not in new:
+                new[k] = v
+                order.append(k)
+                changed.append(k)
+        if changed:
+            order = sorted(set(order), key=str.lower)
+            with open(path + ".kl_tmp", "w", encoding="utf-8", newline="\r\n") as f:
+                for k in order:
+                    f.write(f"{k}={new[k]}\n")
+            os.replace(path + ".kl_tmp", path)
+            return "fixed: " + ", ".join(changed)
+        return "unchanged"
+    except Exception as e:
+        log("settings restore failed:", e)
+        return f"error: {e}"
+
+
+# --------------------------------------------------------------------------- player stats
+class Collector:
+    """Builds the player's side of the score screen from what their own client reports."""
+
+    def __init__(self, game_data=None):
+        self.samples = []
+        self.last_sample = -99.0
+        self.last_t = 0.0
+        self.actions = 0
+        self.action_bins = {}
+        self.blocked = 0.0
+        self.blocks = []
+        self._block_start = None
+        self.unspent_sum = 0.0
+        self.unspent_n = 0
+        self.seen_tags = set()
+        self.seen_types = set()
+        self.seen_upgrades = set()
+        self.build = []
+        self.energy = {"orbital": [0.0, 0.0], "nexus": [0.0, 0.0], "queen": [0.0, 0.0]}   # [seconds with spare energy, seconds seen]
+        self.inject = [0.0, 0.0]
+        self.idle_prod = 0.0
+        self.idle_worker = 0.0
+        self.race = None
+        self.structure_types = set()
+        self.names = {}
+        self.upgrade_names = {}
+        if game_data is not None:
+            try:
+                for uid, u in game_data.units.items():
+                    self.names[uid] = u.name
+                    if 8 in list(u._proto.attributes):
+                        self.structure_types.add(uid)
+                for uid, up in game_data.upgrades.items():
+                    self.upgrade_names[uid] = up.name
+            except Exception:
+                pass
+        self.final = {}
+
+    def feed(self, response):
+        ob = response.observation.observation
+        t = ob.game_loop / 22.4
+        dt = max(0.0, min(5.0, t - self.last_t))
+        self.last_t = t
+        pc = ob.player_common
+        sd = ob.score.score_details
+        # actions since the last look (camera moves are not actions)
+        try:
+            n = 0
+            for a in response.observation.actions:
+                if a.HasField("action_raw"):
+                    r = a.action_raw
+                    if r.HasField("unit_command") or r.HasField("toggle_autocast"):
+                        n += 1
+                elif a.HasField("action_ui") or a.HasField("action_feature_layer") or a.HasField("action_render"):
+                    n += 1
+            if n:
+                self.actions += n
+                m = int(t // 60)
+                self.action_bins[m] = self.action_bins.get(m, 0) + n
+        except Exception:
+            pass
+        # supply blocks
+        blocked = pc.food_cap < 200 and pc.food_used >= pc.food_cap and t > 30
+        if blocked:
+            self.blocked += dt
+            if self._block_start is None:
+                self._block_start = t
+        elif self._block_start is not None:
+            if t - self._block_start >= 4:
+                self.blocks.append([round(self._block_start), round(t - self._block_start)])
+            self._block_start = None
+        if t > 60:
+            self.unspent_sum += (pc.minerals + pc.vespene) * dt
+            self.unspent_n += dt
+        self.idle_prod = sd.idle_production_time
+        self.idle_worker = sd.idle_worker_time
+        # units: build order + macro energy
+        try:
+            hatch_buffed = 0
+            hatches = 0
+            for u in ob.raw_data.units:
+                if u.alliance != 1:
+                    continue
+                name = self.names.get(u.unit_type, str(u.unit_type))
+                if u.tag not in self.seen_tags:
+                    self.seen_tags.add(u.tag)
+                    is_struct = u.unit_type in self.structure_types
+                    if t > 1 and (is_struct or u.unit_type not in self.seen_types) and len(self.build) < 60:
+                        if name not in ("Larva", "Egg", "MULE", "Broodling", "CreepTumorQueen", "CreepTumor", "CreepTumorBurrowed", "AutoTurret", "Locust", "LocustMP"):
+                            self.build.append([round(t), name, int(pc.food_used), "s" if is_struct else "u"])
+                    self.seen_types.add(u.unit_type)
+                if u.build_progress < 1:
+                    continue
+                if name in ("OrbitalCommand", "OrbitalCommandFlying"):
+                    self.energy["orbital"][1] += dt
+                    if u.energy >= 50:
+                        self.energy["orbital"][0] += dt
+                elif name == "Nexus":
+                    self.energy["nexus"][1] += dt
+                    if u.energy >= 100:
+                        self.energy["nexus"][0] += dt
+                elif name == "Queen":
+                    self.energy["queen"][1] += dt
+                    if u.energy >= 50:
+                        self.energy["queen"][0] += dt
+                elif name in ("Hatchery", "Lair", "Hive"):
+                    hatches += 1
+                    if 11 in u.buff_ids or 12 in u.buff_ids:      # queen spawn larva (queued / active)
+                        hatch_buffed += 1
+            if hatches and "queen" in self.energy and self.energy["queen"][1] > 0:
+                self.inject[1] += dt * hatches
+                self.inject[0] += dt * hatch_buffed
+            for up in ob.raw_data.player.upgrade_ids:
+                if up not in self.seen_upgrades:
+                    self.seen_upgrades.add(up)
+                    self.build.append([round(t), self.upgrade_names.get(up, f"Upgrade {up}"), int(pc.food_used), "r"])
+        except Exception:
+            pass
+        if t - self.last_sample >= 5:
+            self.last_sample = t
+            lost = sd.lost_minerals.army + sd.lost_vespene.army
+            self.samples.append(dict(
+                t=round(t), sup=int(pc.food_used), cap=int(pc.food_cap), wrk=int(pc.food_workers),
+                min=int(pc.minerals), gas=int(pc.vespene),
+                inc_m=int(sd.collection_rate_minerals), inc_g=int(sd.collection_rate_vespene),
+                army=int(sd.used_minerals.army + sd.used_vespene.army),
+                built=int(sd.used_minerals.army + sd.used_vespene.army + lost),
+                lost=int(lost),
+                killed=int(sd.killed_minerals.army + sd.killed_vespene.army),
+                lost_all=int(sum(getattr(sd.lost_minerals, k) + getattr(sd.lost_vespene, k) for k in ("army", "economy", "technology", "none"))),
+                killed_all=int(sum(getattr(sd.killed_minerals, k) + getattr(sd.killed_vespene, k) for k in ("army", "economy", "technology", "none"))),
+            ))
+
+    def summary(self):
+        t = max(1.0, self.last_t)
+        real_min = t / 60.0
+        if self._block_start is not None and t - self._block_start >= 4:
+            self.blocks.append([round(self._block_start), round(t - self._block_start)])
+            self._block_start = None
+
+        def pct(pair):
+            return round(100.0 * pair[0] / pair[1], 1) if pair[1] > 5 else None
+
+        return dict(
+            duration=round(t),
+            actions=self.actions,
+            apm=round(self.actions / real_min) if self.actions else None,
+            apm_by_min=[self.action_bins.get(m, 0) for m in range(int(real_min) + 1)],
+            supply_block_s=round(self.blocked),
+            supply_blocks=self.blocks[:40],
+            avg_unspent=round(self.unspent_sum / self.unspent_n) if self.unspent_n else 0,
+            idle_production_s=round(self.idle_prod),
+            idle_worker_s=round(self.idle_worker),
+            mule_energy_banked_pct=pct(self.energy["orbital"]),
+            chrono_energy_banked_pct=pct(self.energy["nexus"]),
+            queen_energy_banked_pct=pct(self.energy["queen"]),
+            inject_uptime_pct=pct(self.inject),
+            build=self.build,
+            samples=self.samples,
+        )
+
+
+# --------------------------------------------------------------------------- game
+async def play_human(client, player_id, collector, realtime):
+    """The player's seat: we only watch their client and wait for the game to end."""
+    last_status = 0.0
+    while True:
+        state = await client.observation()
+        if client._game_result:
+            return client._game_result[player_id]
+        try:
+            collector.feed(state)
+        except Exception:
+            log("collector error:", traceback.format_exc())
+        if time.time() - last_status > 3:
+            last_status = time.time()
+            set_status("in_game", "Game in progress", game_time=round(collector.last_t))
+        limit = CFG.get("time_limit")
+        if limit and collector.last_t > limit:
+            from sc2.data import Result
+            return Result.Tie
+        if realtime:
+            await asyncio.sleep(0.4)
+        else:
+            await client.step()
+
+
+async def run_match():
+    from pathlib import Path
+
+    from sc2.client import Client
+    from sc2.data import Race, Result
+    from sc2.main import _play_game_ai
+    from sc2.maps import Map
+    from sc2.player import Bot, Human
+    from sc2.portconfig import Portconfig
+    from sc2.sc2process import SC2Process, KillSwitch
+
+    from kurobot import KuroBot
+
+    races = {"terran": Race.Terran, "zerg": Race.Zerg, "protoss": Race.Protoss, "random": Race.Random}
+    mode = CFG.get("mode", "human")
+    realtime = mode != "bot_test"
+    hcfg, bcfg = CFG["human"], CFG["bot"]
+    profile = dict(bcfg.get("profile") or {})
+    profile.setdefault("name", bcfg.get("name", "KuroBot"))
+    profile["log_dir"] = CFG.get("log_dir") or os.path.join(HERE, "data")
+    bot_ai = KuroBot(str(int(bcfg.get("mmr", 3000))), profile=profile)
+    bot_player = Bot(races[bcfg.get("race", "random")], bot_ai, name=bcfg.get("name", "KuroBot"))
+    if mode == "bot_test":
+        hp = dict(hcfg.get("profile") or {})
+        hp["log_dir"] = profile["log_dir"]
+        seat_ai = KuroBot(str(int(hcfg.get("mmr", 3000))), profile=hp)
+        seat_player = Bot(races[hcfg.get("race", "random")], seat_ai, name=hcfg.get("name", "Player"))
+    else:
+        seat_ai = None
+        seat_player = Human(races[hcfg.get("race", "terran")], name=hcfg.get("name", "Player"))
+
+    game_map = Map(Path(CFG["map_path"]))
+    bw = CFG.get("bot_window") or {}
+    bot_xy = (bw.get("x", 0), bw.get("y", 0))
+    fullscreen = bool(CFG.get("fullscreen", True)) and mode == "human"
+    result = dict(match_id=CFG.get("match_id"), outcome="void", reason="", duration=0, replay=None,
+                  human=None, bot=None, bot_errors=0, started=time.time())
+
+    set_status("starting_bot", "Starting the opponent's game client")
+    bot_proc = SC2Process(fullscreen=False, resolution=(bw.get("w", 640), bw.get("h", 480)), placement=bot_xy)
+    human_proc = SC2Process(fullscreen=fullscreen,
+                            resolution=None if fullscreen else CFG.get("window_size"),
+                            placement=None)
+    if fullscreen:
+        # StarCraft II display modes: 0 windowed, 1 windowed fullscreen, 2 true (exclusive) fullscreen.
+        # The library asks for 1; true fullscreen (the one that applies your gamma) is 2.
+        human_proc._arguments["-displayMode"] = "2"
+    keeper = None
+    human_started = False
+    try:
+        bot_ctrl = await bot_proc.__aenter__()
+        await bot_ctrl.ping()
+        bot_pid = bot_proc._process.pid if bot_proc._process else None
+        if sys.platform == "win32" and bot_pid:
+            win_tuck_away(bot_pid, *bot_xy)
+
+        set_status("starting_game", "Starting your game")
+        human_ctrl = await human_proc.__aenter__()
+        await human_ctrl.ping()
+        human_started = True
+        human_pid = human_proc._process.pid if human_proc._process else None
+        if sys.platform == "win32" and bot_pid:
+            keeper = asyncio.ensure_future(window_keeper(bot_pid, human_pid if mode == "human" else None, bot_xy))
+            if mode == "human" and human_pid:
+                win_focus(human_pid)
+
+        set_status("creating", "Loading the map")
+        r = await human_ctrl.create_game(game_map, [seat_player, bot_player], realtime, None, None)
+        if r.create_game.HasField("error"):
+            raise RuntimeError(f"Could not create game: {r.create_game.error} {r.create_game.error_details}")
+
+        portconfig = Portconfig()
+        human_client = Client(human_ctrl._ws)
+        bot_client = Client(bot_ctrl._ws)
+        bot_client.raw_affects_selection = True
+        collector_box = {}
+
+        async def human_side():
+            if seat_ai is not None:
+                human_client.raw_affects_selection = True
+            pid = await human_client.join_game(seat_player.name, seat_player.race, portconfig=portconfig)
+            if seat_ai is not None:
+                return await _play_game_ai(human_client, pid, seat_ai, realtime, CFG.get("time_limit"))
+            game_data = None
+            try:
+                game_data = await human_client.get_game_data()
+            except Exception:
+                pass
+            collector_box["c"] = Collector(game_data)
+            set_status("in_game", "Game in progress", game_time=0)
+            return await play_human(human_client, pid, collector_box["c"], realtime)
+
+        async def bot_side():
+            pid = await bot_client.join_game(bot_player.name, bot_player.race, portconfig=portconfig)
+            return await _play_game_ai(bot_client, pid, bot_ai, realtime, CFG.get("time_limit"))
+
+        h_task = asyncio.ensure_future(human_side())
+        b_task = asyncio.ensure_future(bot_side())
+        done, pending = await asyncio.wait({h_task, b_task}, return_when=asyncio.FIRST_COMPLETED)
+        # one side finished: give the other up to 20s to see the end of the game too
+        if pending:
+            done2, pending = await asyncio.wait(pending, timeout=20)
+        for t in pending:
+            t.cancel()
+
+        def outcome_of(task):
+            if task.cancelled() or not task.done():
+                return None, "did not finish"
+            if task.exception() is not None:
+                return None, repr(task.exception())
+            return task.result(), ""
+
+        h_res, h_err = outcome_of(h_task)
+        b_res, b_err = outcome_of(b_task)
+        log("results: human", h_res, h_err, "| bot", b_res, b_err)
+        result["bot_errors"] = getattr(bot_ai, "error_count", 0)
+        c = collector_box.get("c")
+        dur = c.last_t if c else (bot_ai.samples[-1]["t"] if bot_ai.samples else 0)
+        if seat_ai is not None and seat_ai.samples:
+            dur = max(dur, seat_ai.samples[-1]["t"])
+        result["duration"] = round(dur)
+
+        if h_res == Result.Victory or (h_res is None and b_res == Result.Defeat and not h_err.startswith("did not")):
+            result["outcome"], result["reason"] = "win", ("opponent left" if getattr(bot_ai, "left_game", False) else "victory")
+        elif h_res == Result.Defeat or b_res == Result.Victory:
+            result["outcome"], result["reason"] = "loss", "defeat"
+        elif h_res == Result.Tie or b_res == Result.Tie:
+            result["outcome"], result["reason"] = "tie", "tie"
+        elif h_res is None and b_res is None:
+            result["outcome"], result["reason"] = "void", f"game broke: {h_err} / {b_err}"
+        elif h_res is None:
+            # the player's client went away (Alt+F4 / crash). Counts as leaving if the game was under way.
+            if dur >= 60:
+                result["outcome"], result["reason"] = "loss", "left the game"
+            else:
+                result["outcome"], result["reason"] = "void", "game closed before it started"
+        if result["outcome"] == "win" and b_res is None and b_err and not getattr(bot_ai, "left_game", False):
+            result["outcome"], result["reason"] = "void", f"opponent's client failed: {b_err}"
+
+        # replay (from the player's client; it holds the whole game)
+        set_status("saving", "Saving the replay")
+        replay_path = CFG.get("replay_path")
+        if replay_path:
+            for cl in (human_client, bot_client):
+                try:
+                    os.makedirs(os.path.dirname(replay_path), exist_ok=True)
+                    await asyncio.wait_for(cl.save_replay(replay_path), timeout=20)
+                    if os.path.getsize(replay_path) > 1000:
+                        result["replay"] = replay_path
+                        break
+                except Exception as e:
+                    log("replay save failed on one client:", e)
+
+        if c:
+            result["human"] = c.summary()
+        elif seat_ai is not None:
+            result["human"] = dict(samples=seat_ai.samples, duration=result["duration"], bot_seat=True)
+        result["bot"] = dict(samples=bot_ai.samples, race=bot_ai.race.name if bot_ai.race else None,
+                             cheese=getattr(bot_ai, "cheese_used", None), chat=bot_ai.chat_sent,
+                             left=bool(getattr(bot_ai, "left_game", False)))
+        result["bot"]["ragequit"] = bool(getattr(bot_ai, "ragequit", False))
+        # The app gets the result right away...
+        result["finished"] = time.time()
+        write_json(CFG.get("result_path"), result)
+        # ...the bot's hidden client closes...
+        if keeper:
+            keeper.cancel()
+            keeper = None
+        try:
+            bot_proc._clean(verbose=False)
+        except Exception as e:
+            log("closing the bot client failed:", e)
+        # ...and the player's game stays open so they can look at the end of the game for as long
+        # as they like. It closes when they quit SC2, or when the app asks (next match / app closed).
+        hp = human_proc._process
+        if mode == "human" and CFG.get("keep_open", True) and hp is not None and hp.poll() is None:
+            set_status("review", "Game over - your StarCraft II window stays open until you close it", outcome=result["outcome"])
+            signal_path = CFG.get("close_signal_path")
+            deadline = time.time() + float(CFG.get("keep_open_max_s", 3 * 3600))
+            while hp.poll() is None and time.time() < deadline:
+                if signal_path and os.path.exists(signal_path):
+                    break
+                await asyncio.sleep(1.0)
+        # close the player's game politely (it saves its settings)
+        try:
+            if hp is None or hp.poll() is None:
+                await asyncio.wait_for(human_client.quit(), timeout=5)
+        except Exception:
+            pass
+    except Exception as e:
+        log("match failed:\n" + traceback.format_exc())
+        result["outcome"] = "void"
+        result["reason"] = f"could not run the game: {e}"
+        if not human_started:
+            result["reason"] = f"StarCraft II did not start: {e}"
+    finally:
+        if keeper:
+            keeper.cancel()
+        for proc in (bot_proc, human_proc):
+            try:
+                await asyncio.wait_for(proc._close_connection(), timeout=3)
+            except Exception:
+                pass
+        try:
+            await asyncio.sleep(0.5)
+            KillSwitch.kill_all()
+        except Exception:
+            pass
+    return result
+
+
+def main():
+    global CFG
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        CFG = json.load(f)
+    if CFG.get("sc2_path"):
+        os.environ["SC2PATH"] = CFG["sc2_path"]
+    if sys.platform == "win32":
+        # Some installs have StarCraft II flagged "run as administrator", which makes Windows refuse
+        # to start it from a normal program (error 740). This tells Windows to start it normally.
+        os.environ["__COMPAT_LAYER"] = "RunAsInvoker"
+    log_dir = CFG.get("log_dir")
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+        out = open(os.path.join(log_dir, "match_runner.log"), "a", buffering=1, encoding="utf-8")
+        sys.stdout = out
+        sys.stderr = out
+    log(f"===== match {CFG.get('match_id')} mode={CFG.get('mode')} python={sys.version.split()[0]} =====")
+    try:
+        from loguru import logger
+        logger.remove()
+        logger.add(sys.stderr, level="INFO")
+    except Exception:
+        pass
+    var_path, backup = CFG.get("variables_path"), CFG.get("variables_backup")
+    backed_up = backup_variables(var_path, backup) if var_path and backup else False
+    result = dict(match_id=CFG.get("match_id"), outcome="void", reason="runner crashed", duration=0)
+    try:
+        result = asyncio.run(run_match())
+    except BaseException as e:
+        log("runner crashed:\n" + traceback.format_exc())
+        result["reason"] = f"runner crashed: {e!r}"
+    finally:
+        if backed_up:
+            time.sleep(1.5)
+            # with fullscreen on, leave StarCraft II set to true fullscreen for normal games too
+            force = {"displaymode": "2"} if CFG.get("fullscreen", True) and CFG.get("mode") == "human" else None
+            result["settings"] = restore_display_settings(var_path, backup, force)
+            log("settings:", result["settings"])
+            try:
+                os.remove(backup)
+            except Exception:
+                pass
+        result.setdefault("finished", time.time())
+        write_json(CFG.get("result_path"), result)
+        try:
+            if CFG.get("close_signal_path") and os.path.exists(CFG["close_signal_path"]):
+                os.remove(CFG["close_signal_path"])
+        except Exception:
+            pass
+        set_status("done", result.get("reason", ""), outcome=result.get("outcome"))
+        log("done:", result.get("outcome"), result.get("reason"))
+
+
+if __name__ == "__main__":
+    main()
