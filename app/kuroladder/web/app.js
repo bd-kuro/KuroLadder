@@ -603,11 +603,13 @@ function showOnboarding() {
   let race = "terran", league = "platinum";
   const draw = () => {
     const shared = S.state && S.state.shared && S.state.shared.on;
-    $("#modalbox").innerHTML = shared ? `<h1>Join the shared ladder</h1><p class="muted">One ladder for you and your friends: the same 1,000 bots, the same standings, and you can see each other's rank and games. It has its own save, so your private ladder is untouched.</p>
-      <label class="field">Your name on the shared ladder<input type="text" id="oname" maxlength="16" value="${esc($("#oname") ? $("#oname").value : (S.state.player.name === "Player" ? "" : S.state.player.name))}" placeholder="KuRo"></label>
+    const typed = $("#oname") ? $("#oname").value : (shared && S.state.player.name !== "Player" ? S.state.player.name : "");
+    const head = shared ? `<h1>Join the shared ladder</h1><p class="muted">One ladder for you and your friends: the same 1,000 bots, the same standings, and you can see each other's rank and games. It has its own save, so your private ladder is untouched.</p>
+      <label class="field">Your name on the shared ladder<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>
       <p class="small muted" style="margin-top:-6px">Everyone on the shared ladder sees this name, and it can't be changed later.</p>`
       : `<h1>Welcome to KuroLadder</h1><p class="muted">A private ranked ladder against 1,000 bots that play, tilt and type like people. Season 0 starts now and everybody is unranked.</p>
-      <label class="field">Your name<input type="text" id="oname" maxlength="16" value="${esc($("#oname") ? $("#oname").value : "")}" placeholder="KuRo"></label>
+      <label class="field">Your name<input type="text" id="oname" maxlength="16" value="${esc(typed)}" placeholder="KuRo"></label>`;
+    $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
       <label class="field">Roughly what league are you?<div class="seg" id="oleague" style="flex-wrap:wrap">${[["bronze", "Bronze"], ["silver", "Silver"], ["gold", "Gold"], ["platinum", "Platinum"], ["diamond", "Diamond"], ["masters", "Masters+"], ["unsure", "No idea"]].map(([k, n]) => `<button class="${league === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <p class="small muted">This only decides who your five placement games are against. After that your rank is whatever your results say.</p>

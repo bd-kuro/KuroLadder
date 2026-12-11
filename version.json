@@ -1,7 +1,7 @@
 {
- "version": "1.2.0",
- "notes": "- Shared ladder: friends sidebar on every page\n- Shared ladder: ranked games against a friend (play a normal custom 1v1; it counts once both apps have seen the replay)\n- Shared ladder: Kuro Cups, Majors and Pro Cups, with one weekly Pro Cup and pro standings shared by everyone\n- New versions now show up within about 15 minutes",
+ "version": "1.2.1",
+ "notes": "- Fixed: the Join the shared ladder screen had no race, league or Join button",
  "file": "update/KuroLadder_update.zip",
- "size": 360621,
- "sha256": "a13319c48c5f7d6cbe7f722f1f2d221292663c7561d832eae12aac2e58f4c598"
+ "size": 360645,
+ "sha256": "c2024bb867f93977f1db76efedb0e69df2603874676537a1f790cc37aeb797b5"
 }
