@@ -1,7 +1,7 @@
 {
- "version": "1.3.3",
- "notes": "Bots: fixed gas. Bots only put workers on gas by accident, so many of them floated thousands of minerals with no army for the first five minutes. They now staff gas like a player does and open properly.\nBots: give up when the game is plainly over (economy gone and clearly outgunned) instead of making you hunt down every building. The ones who never say gg still leave late, without a word.\nBots: fixed the army flipping between attacking and defending every second when its base was hit.",
+ "version": "1.4.0",
+ "notes": "Season reset: everyone, bots included, is back on the same starting MMR with five placement games. Nobody picks a starting league any more.\nPlacement games are worth up to 400 MMR each (about 200 against an equal opponent).\nAfter placements you gain and lose at the same rate as the bots. Every game moves you at least 50 MMR when your opponent is within two ranks of you, 25 when they are further away, and three or more wins or losses in a row make each game count for more (up to +60%).\nThe first day of a season is busy: bots play about two and a half times as much.\nBots notice things and change their mind more slowly the lower their rank, and misjudge fights more.\nIf a bot's game freezes on your PC the game is called off instead of counting as a win.\nDiscord: results now post a short summary of the game, and on the shared ladder your friends' results post in your channel too (turn sharing off in Settings).\nLadder: a Friends tab, and the page refreshes every 5 minutes. Friends' games show first in 'In a game right now'.",
  "file": "update/KuroLadder_update.zip",
- "size": 399428,
- "sha256": "04c742494c98b396998b3b3def5b254aabbc1347e031ae270387e0b2d421961c"
+ "size": 403951,
+ "sha256": "9e5d01ce8dd1ecd5c7714ad71889e9937327b85dd47ce8e90abb7aa4c5b54367"
 }

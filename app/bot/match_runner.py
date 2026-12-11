@@ -587,13 +587,31 @@ class Collector:
 
 
 # --------------------------------------------------------------------------- game
-async def play_human(client, player_id, collector, realtime):
-    """The player's seat: we only watch their client and wait for the game to end."""
+BOT_FROZEN = "bot frozen"
+FREEZE_AFTER = 40.0     # seconds of real time with the game running and the bot's client not answering
+
+
+async def play_human(client, player_id, collector, realtime, bot_ai=None):
+    """The player's seat: we only watch their client and wait for the game to end.
+    Also watches the bot: if its hidden game client stops answering while the game goes on (seen on a
+    friend's PC: the bot stood still for 13 minutes and the game counted as a win), the game is
+    called off instead of being rated."""
     last_status = 0.0
     while True:
         state = await client.observation()
         if client._game_result:
             return client._game_result[player_id]
+        if realtime and bot_ai is not None and collector.last_t > 15 and not getattr(bot_ai, "left_game", False):
+            beat = getattr(bot_ai, "last_step_wall", None)
+            if beat is None:
+                bot_ai.last_step_wall = time.time()     # start counting once the game is under way
+            elif time.time() - beat > FREEZE_AFTER:
+                log(f"bot client frozen: no step for {time.time() - beat:.0f}s at game time {collector.last_t:.0f}")
+                try:
+                    await asyncio.wait_for(client.chat_send("KuroLadder: your opponent's game froze. This game will not count; you can leave.", False), timeout=5)
+                except Exception:
+                    pass
+                return BOT_FROZEN
         try:
             collector.feed(state)
         except Exception:
@@ -702,7 +720,7 @@ async def run_match():
                 pass
             collector_box["c"] = Collector(game_data)
             set_status("in_game", "Game in progress", game_time=0)
-            return await play_human(human_client, pid, collector_box["c"], realtime)
+            return await play_human(human_client, pid, collector_box["c"], realtime, bot_ai)
 
         async def bot_side():
             pid = await bot_client.join_game(bot_player.name, bot_player.race, portconfig=portconfig)
@@ -726,6 +744,9 @@ async def run_match():
 
         h_res, h_err = outcome_of(h_task)
         b_res, b_err = outcome_of(b_task)
+        frozen = h_res == BOT_FROZEN
+        if frozen:
+            h_res, h_err = None, "bot frozen"
         log("results: human", h_res, h_err, "| bot", b_res, b_err)
         result["bot_errors"] = getattr(bot_ai, "error_count", 0)
         c = collector_box.get("c")
@@ -748,6 +769,8 @@ async def run_match():
                 result["outcome"], result["reason"] = "loss", "left the game"
             else:
                 result["outcome"], result["reason"] = "void", "game closed before it started"
+        if frozen:
+            result["outcome"], result["reason"] = "void", "your opponent's game froze, so this game did not count"
         if result["outcome"] == "win" and b_res is None and b_err and not getattr(bot_ai, "left_game", False):
             result["outcome"], result["reason"] = "void", f"opponent's client failed: {b_err}"
 

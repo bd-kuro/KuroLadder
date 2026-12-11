@@ -12,13 +12,13 @@ import time
 from . import events as ev
 from . import replay as replay_mod
 from . import learn, roster, winutil
-from .core import (BRONZE_FLOOR, GM_FLOOR, GM_SIZE, MASTERS_TIER_TOP, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
-                   app_root, clamp, data_dir, expected, fmt_time, k_factor, league_label, league_of, provisional_k,
+from .core import (START_MMR, BRONZE_FLOOR, GM_FLOOR, GM_SIZE, MASTERS_TIER_TOP, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
+                   app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name)
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
-                        veto_map="", maps_off="", search_feel=True, browser="auto", discord_webhook="",
+                        veto_map="", maps_off="", search_feel=True, browser="auto", discord_webhook="", share_results=True,
                         display_mode="", gamma=0.0, window_size="1920x1080")
 DISPLAY_MODES = ("fullscreen", "borderless", "windowed")
 WINDOW_SIZES = ("1280x720", "1600x900", "1920x1080", "2560x1440")
@@ -43,6 +43,62 @@ def post_webhook(url, text):
             pass
 
     threading.Thread(target=send, daemon=True).start()
+
+
+def match_summary(headline, score, me_name=None, opp_name=None, note=""):
+    """A short write-up of one game for Discord: the headline, then a score-screen style comparison
+    of the two players, the fights, and what kind of opponent it was. Missing numbers are left out."""
+    lines = [headline]
+    me, opp = (score or {}).get("me") or {}, (score or {}).get("opp") or {}
+    a = str(me_name or me.get("name") or "You")[:14]
+    b = str(opp_name or opp.get("name") or "Opponent")[:14]
+
+    def at(t, side, key):
+        for cp in (score or {}).get("checkpoints") or []:
+            if cp.get("t") == t and cp.get(side):
+                return cp[side].get(key)
+        return None
+    fin = (score or {}).get("final") or {}
+    rows = [("APM", me.get("apm"), opp.get("apm"), ""),
+            ("Workers at 6:00", at(360, "me", "wrk"), at(360, "opp", "wrk"), ""),
+            ("Supply at 8:00", at(480, "me", "sup"), at(480, "opp", "sup"), ""),
+            ("Most workers", me.get("peak_wrk"), opp.get("peak_wrk"), ""),
+            ("Biggest army", me.get("peak_army"), opp.get("peak_army"), ""),
+            ("Army lost", (fin.get("me") or {}).get("lost"), (fin.get("opp") or {}).get("lost"), ""),
+            ("Average unspent", me.get("avg_unspent"), opp.get("avg_unspent"), ""),
+            ("Supply blocked", me.get("supply_block_s"), opp.get("supply_block_s"), "s")]
+    rows = [r for r in rows if r[1] is not None or r[2] is not None]
+    if rows:
+        f = lambda v, unit: "-" if v is None else f"{round(v):,}{unit}"
+        w = max(len(r[0]) for r in rows)
+        ca = max(len(a), max(len(f(r[1], r[3])) for r in rows))
+        cb = max(len(b), max(len(f(r[2], r[3])) for r in rows))
+        table = [f"{'':<{w}}  {a:>{ca}}  {b:>{cb}}"] + [f"{r[0]:<{w}}  {f(r[1], r[3]):>{ca}}  {f(r[2], r[3]):>{cb}}" for r in rows]
+        lines.append("```\n" + "\n".join(table) + "\n```")
+    tail = []
+    fights = (score or {}).get("fights") or []
+    if fights:
+        won = sum(1 for x in fights if x.get("verdict") == "won")
+        lost = sum(1 for x in fights if x.get("verdict") == "lost")
+        big = max(fights, key=lambda x: (x.get("lost") or 0) + (x.get("killed") or 0))
+        tail.append(f"Fights: {won} won, {lost} lost. Biggest at {fmt_time(big.get('t', 0))}: lost {round(big.get('lost') or 0):,}, "
+                    f"killed {round(big.get('killed') or 0):,}.")
+    info = (score or {}).get("opp_info") or {}
+    bits = []
+    if info.get("style_name"):
+        bits.append(f"{b} is a {info['style_name'].lower()} player" + (f" and opened with a {info['cheese']} cheese" if info.get("cheese") else ""))
+    if info.get("ragequit"):
+        bits.append("they rage quit")
+    if bits:
+        text = ", ".join(bits)
+        tail.append(text[0].upper() + text[1:] + ".")
+    if note:
+        tail.append(note)
+    if tail:
+        lines.append("\n".join(tail))
+    return "\n".join(lines)[:1800]
+
+
 # Your own hidden starting point comes from the league you say you are (bots all start level).
 LEAGUE_GUESS = {"bronze": 1500, "silver": 2000, "gold": 2550, "platinum": 3050, "diamond": 3700, "masters": 4700,
                 "unsure": 2600}
@@ -163,8 +219,8 @@ class Ladder:
             p["name"] = name
             p["race"] = race if race in ("terran", "zerg", "protoss", "random") else "terran"
             if not p.get("onboarded"):
-                p["mmr"] = float(LEAGUE_GUESS.get(league, 2600))
-                p["start_league"] = league
+                p["mmr"] = float(START_MMR)        # everyone starts level; nobody picks a league
+                p["start_league"] = "unsure"
             p["onboarded"] = True
             self.save_player(p)
             return p
@@ -312,7 +368,18 @@ class Ladder:
                 counts[r["league"]] = counts.get(r["league"], 0) + 1
             unranked = sorted(self.sim.unranked(), key=lambda b: (-(b["s_wins"] + b["s_losses"]), b["name"].lower()))
             counts["unranked"] = len(unranked) + (0 if p.get("ranked") or not p.get("onboarded") else 1)
-            if league == "unranked":
+            me_unranked = None
+            if p.get("onboarded") and not p.get("ranked"):
+                me_unranked = self.row(self.player_entry(p))
+                me_unranked.update(ranked=False, league="unranked", mmr=None, rank=None,
+                                   placements=PLACEMENTS - p.get("placements_left", PLACEMENTS))
+            # you and your friends: ranked ones in ladder order (with their real rank), then those still in placements
+            circle = [r for r in ranked if r["friend"] or r["is_player"]]
+            circle += ([me_unranked] if me_unranked else []) + [r for r in (self.row(b) for b in unranked) if r["friend"]]
+            counts["friends"] = sum(1 for r in circle if not r["is_player"])
+            if league == "friends":
+                view = circle
+            elif league == "unranked":
                 view = [self.row(b) for b in unranked]
                 if p.get("onboarded") and not p.get("ranked"):
                     me = self.row(self.player_entry(p))
@@ -327,6 +394,8 @@ class Ladder:
             if q:
                 ql = q.lower()
                 pool = view if league else ranked + [self.row(b) for b in unranked]
+                if league == "friends":
+                    pool = circle
                 view = [r for r in pool if (ql in r["name"].lower() or ql == (r["clan"] or "").lower())
                         and (region not in REGIONS or r["region"] == region)]
             total = len(view)
@@ -514,6 +583,8 @@ class Ladder:
         """Best guess of how strong a bot is for YOUR games. While an account is still provisional
         its MMR says little, so lean on how it actually plays; once it has ~20 games this season its
         MMR is the whole story."""
+        if b.get("est_exact") is not None:       # the shared ladder already worked it out for this game
+            return float(b["est_exact"])
         w = min(1.0, (b["s_wins"] + b["s_losses"]) / 20.0)
         return w * b["mmr"] + (1 - w) * b["skill"]
 
@@ -637,14 +708,16 @@ class Ladder:
             token = f"{int(time.time())}_{self.rng.randrange(10 ** 6):06d}"
             win_p = expected(p["mmr"], self.est(b))
             placement = mode == "ranked" and p.get("placements_left", 0) > 0
-            k = k_factor(p["s_wins"] + p["s_losses"], placement, self.sim.season_no)
+            games_now, streak_now, opp_est = p["s_wins"] + p["s_losses"], int(p.get("streak") or 0), self.est(b)
             if b["id"] in self.sim.sessions:
                 self.sim.sessions[b["id"]] = max(self.sim.sessions[b["id"]], time.time() + 1800)
             self.current = dict(
                 token=token, phase="found", mode=mode, created=time.time(), race=race, map=game_map,
                 bot_id=b["id"], bot_race=bot_race, level=level, event_id=event_id, series=series,
                 card=self.opp_card(b), placement=placement,
-                stakes=(dict(win=round(k * (1 - win_p)), loss=round(-k * win_p)) if mode == "ranked" and not placement else None),
+                stakes=(dict(win=round(human_delta(p["mmr"], opp_est, True, games_now, self.sim.season_no, bool(placement), streak_now)),
+                             loss=round(human_delta(p["mmr"], opp_est, False, games_now, self.sim.season_no, bool(placement), streak_now)))
+                        if mode == "ranked" else None),
                 search_s=(round(self.rng.uniform(2.5, 7.0), 1) if s.get("search_feel", True) and mode == "ranked" else 0.5),
                 test_note=None,
                 status={}, result_id=None, error=None,
@@ -955,8 +1028,8 @@ class Ladder:
         """Rate a finished ranked game on the private ladder: my MMR and record, and the bot's side
         of the same game. Returns (my MMR change, 1 if it was a placement game)."""
         placement = 1 if p.get("placements_left", 0) > 0 else 0
-        k = k_factor(p["s_wins"] + p["s_losses"], bool(placement), self.sim.season_no)
-        delta = rating_delta(p["mmr"], self.est(b), 1.0 if won else 0.0, k)
+        delta = human_delta(p["mmr"], self.est(b), won, p["s_wins"] + p["s_losses"], self.sim.season_no, bool(placement),
+                            int(p.get("streak") or 0))
         p["mmr"] = max(800.0, p["mmr"] + delta)
         # the bot's side of the same game: rating, record, practice, and its match history
         b_before = b["mmr"]
@@ -1007,13 +1080,13 @@ class Ladder:
 
     def announce(self, c, p, outcome, delta, score, before, res):
         """One line for the linked Discord channel, if the player set one up."""
-        url = self.settings().get("discord_webhook", "")
-        if not url or outcome not in ("win", "loss") or c["mode"] not in ("ranked", "event"):
+        if outcome not in ("win", "loss") or c["mode"] not in ("ranked", "event"):
             return
         rt = score["rating"]
         verb = "beat" if outcome == "win" else "lost to"
         opp = f"{c['card']['name']} ({c['bot_race'][0].upper()})"
-        line = f"**{p['name']}** {verb} **{opp}** on {MAP_NAMES.get(c['map'], c['map'])} in {fmt_time(res.get('duration', 0))}"
+        line = (f"**{p['name']}** ({str(c.get('race') or p.get('race') or '?')[0].upper()}) {verb} **{opp}** on "
+                f"{MAP_NAMES.get(c['map'], c['map'])} in {fmt_time(res.get('duration', 0))}")
         if c["mode"] == "event":
             s = c.get("series") or {}
             line += f" · {s.get('event', 'Tournament')}, {s.get('round', '')}"
@@ -1027,9 +1100,24 @@ class Ladder:
             line += f" · {'+' if delta >= 0 else ''}{round(delta)} MMR → {rt['after']} ({rt['league']})"
             if rt.get("league_before") and rt["league_before"] != rt["league"]:
                 line += f" · {'promoted' if delta > 0 else 'dropped'} from {rt['league_before']}"
-        if score.get("opp_info", {}).get("ragequit"):
-            line += " · opponent rage quit"
-        post_webhook(url, line)
+            streak = int(p.get("streak") or 0)
+            if abs(streak) >= 3:
+                line += f" · {'won' if streak > 0 else 'lost'} {abs(streak)} in a row"
+        note = ""
+        chk = None
+        try:
+            bid = score.get("learn_build")
+            chk = self.learn_check(score, bid) if bid in learn.CONTENT["builds"] else None
+        except Exception:
+            chk = None
+        if chk and chk.get("ok"):
+            note = f"Build check ({chk['name']}): {chk['on_time']} of {chk['total']} steps on time."
+        self.share(match_summary(line, score, p["name"], c["card"]["name"], note))
+
+    def share(self, text):
+        """Post a result to the Discord channel this player linked. The shared ladder also passes it
+        on to the channels their friends linked (see OnlineLadder.share)."""
+        post_webhook(self.settings().get("discord_webhook", ""), text)
 
     def finish_event(self, eid, st, p):
         place = st.get("player_place")
@@ -1430,8 +1518,8 @@ class Ladder:
         delta, placement = 0.0, 0
         if rated:
             placement = 1 if p.get("placements_left", 0) > 0 else 0
-            k = k_factor(p["s_wins"] + p["s_losses"], bool(placement), self.sim.season_no)
-            delta = rating_delta(before, f["rating"], 1.0 if won else 0.0, k)
+            delta = human_delta(before, f["rating"], won, p["s_wins"] + p["s_losses"], self.sim.season_no, bool(placement),
+                                int(p.get("streak") or 0))
             p["mmr"] = max(800.0, before + delta)
             p["wins" if won else "losses"] += 1
             p["s_wins" if won else "s_losses"] += 1
@@ -1472,9 +1560,8 @@ class Ladder:
         if rated and time.time() - mtime < 1800:
             where = (f"{'+' if delta >= 0 else ''}{round(delta)} MMR → {round(p['mmr'])} ({score['rating']['league']})" if p.get("ranked") and not placement
                      else f"placement {PLACEMENTS - p.get('placements_left', 0)}/{PLACEMENTS}")
-            post_webhook(self.settings().get("discord_webhook", ""),
-                         f"**{p['name']}** {'beat' if won else 'lost to'} **{opp['name']}** (friend game) on {info['map']} in "
-                         f"{fmt_time(info['duration'])} · {where}")
+            self.share(match_summary(f"**{p['name']}** {'beat' if won else 'lost to'} **{opp['name']}** (friend game) on {info['map']} in "
+                                     f"{fmt_time(info['duration'])} · {where}", score, p["name"], opp["name"]))
         return True
 
     def set_friend_mmr(self, fid, mmr):

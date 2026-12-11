@@ -21,7 +21,7 @@ from . import roster
 from . import winutil
 from .core import (GM_FLOOR, GM_SIZE, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
                    season_name, REGIONS)
-from .game import Ladder, post_webhook
+from .game import Ladder, match_summary, post_webhook
 from .sim import Sim
 
 SERVICE = os.environ.get("KL_ONLINE_URL") or "https://kuroladder.bd-enryu.workers.dev"
@@ -301,6 +301,31 @@ class OnlineLadder(Ladder):
             self.save_player(p)
             return p
 
+    def share(self, text):
+        """Your own channel, and (unless you turned it off) the channels your friends linked."""
+        super().share(text)
+        if not self.settings().get("share_results", True):
+            return
+
+        def send():
+            try:
+                self.net.call("/relay", dict(summary=text))
+            except Exception:
+                pass
+        threading.Thread(target=send, daemon=True).start()
+
+    def sync_webhook(self):
+        """Tell the shared ladder which Discord channel is yours, so friends' results can be posted
+        there. Sent when it changes (and once each time the app starts)."""
+        url = self.settings().get("discord_webhook", "") or ""
+        if url == getattr(self, "hook_sent", None):
+            return
+        try:
+            self.net.call("/me", dict(webhook=url))
+            self.hook_sent = url
+        except NetError:
+            pass
+
     def update_profile(self, name=None, race=None, region=None):
         """Names are fixed on the shared ladder (everyone can see them); race and region can change."""
         with self.lock:
@@ -320,6 +345,21 @@ class OnlineLadder(Ladder):
             return p
 
     # ------------------------------------------------------------------ keeping up with the world
+    def live_view(self, limit=12):
+        """Games being played right now: your friends' games first, then the best of the rest."""
+        games = super().live_view(limit)
+        now = time.time()
+        mine = []
+        for f in getattr(self, "net_friends", None) or []:
+            st = f.get("status") or {}
+            if st.get("s") != "playing" or not f.get("online"):
+                continue
+            mine.append(dict(a=f["name"], a_id=-int(f["id"]), b=st.get("opp") or "?", b_id=st.get("opp_id") or 0,
+                             a_race=st.get("race") or f.get("race") or "random", b_race=st.get("opp_race") or "random",
+                             map=MAP_NAMES.get(st.get("map"), st.get("map") or ""), elapsed=max(0, int(now - (st.get("since") or now))),
+                             top=0, friend=True))
+        return (mine + games)[:max(limit, len(mine))]
+
     def my_status(self):
         c = self.current
         if c and c["phase"] in ("launching", "playing"):
@@ -346,6 +386,7 @@ class OnlineLadder(Ladder):
                             self.net_friends = friends
                             if not self.store.get("pending_result"):
                                 self.take_me(r.get("me"))
+                        self.sync_webhook()
                     else:
                         world = self.net.call("/world") or {}
                     with self.lock:
@@ -521,6 +562,7 @@ class OnlineLadder(Ladder):
                 b[k] = bot[k]
         b.setdefault("x", {})
         b["skill"] = float(bot.get("est") or b["mmr"])       # what est() leans on while the bot is still provisional
+        b["est_exact"] = float(bot["est"]) if bot.get("est") is not None else None
         b.setdefault("form", 0.0)
         self.sim.bots[b["id"]] = b
         self.queued = dict(bot_id=b["id"], level=int(r["level"]), bot_race=r["bot_race"])
@@ -796,9 +838,8 @@ class OnlineLadder(Ladder):
             if time.time() - item["mtime"] < 3600:
                 where = (f"{'+' if delta >= 0 else ''}{round(delta)} MMR → {round(p['mmr'])} ({score['rating']['league']})"
                          if p.get("ranked") and not placement else f"placement {PLACEMENTS - p.get('placements_left', 0)}/{PLACEMENTS}")
-                post_webhook(self.settings().get("discord_webhook", ""),
-                             f"**{p['name']}** {'beat' if won else 'lost to'} **{c['card']['name']}** (friend game) on {item['map']} in "
-                             f"{fmt_time(item['duration'])} · {where}")
+                self.share(match_summary(f"**{p['name']}** {'beat' if won else 'lost to'} **{c['card']['name']}** (friend game) on "
+                                         f"{item['map']} in {fmt_time(item['duration'])} · {where}", score, p["name"], c["card"]["name"]))
 
     def friends_view(self):
         out = super().friends_view()

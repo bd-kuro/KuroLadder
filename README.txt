@@ -19,11 +19,16 @@ WHAT HAPPENS WHEN YOU PRESS FIND MATCH
   - Every replay is saved with its date and result. Matches > "Open the replays folder".
 
 THE LADDER
-  - Season 0: everybody, bots included, starts unranked. Five placement games, then your league is
-    simply your MMR. Cross a line and you move up or down straight away.
+  - Season 0: everybody, bots included, starts unranked. Five placement games, each worth up to 400
+    MMR, then your league is simply your MMR. Cross a line and you move up or down straight away.
+  - After placements a game moves you at least 50 MMR when the opponent is within two ranks of you
+    (25 when they are further away). Three or more wins or losses in a row make each game count for
+    more: +15% a game, up to +60%.
+  - League lines are Korea's: Silver 2080, Gold 2600, Platinum 2960, Diamond 3400, Masters 4680.
   - Bot games are simulated in real time. A bot game lasts as long as a real one, and the ladder keeps
     moving while the app is closed (it catches up from the clock when you open it again).
-  - Seasons are calendar months. Grandmaster is the top 50 players at 5000 MMR or more.
+  - Seasons are calendar months. Grandmaster is the top 50 players at 5300 MMR or more.
+  - The first day of a season is busy: bots play far more than usual to get their rank back.
   - Tournaments: Kuro Cup (8 players), Kuro Major (16), and Pro Cups for Grandmasters.
 
 NICE TO KNOW

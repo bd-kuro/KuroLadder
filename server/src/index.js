@@ -41,7 +41,7 @@ const SIM_FIELDS = "id,name,race,style,gg,tilt,skill,mmr,peak,season_peak,wins,l
 const PUBLIC_BOT = "id,name,clan,country,race,style,manner,gg,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak," +
   "last_played,joined,bg,arc,rec,state," + BOT_REGION + " AS region";
 const PUBLIC_PLAYER = "id,name,race,country,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak,best_streak," +
-  "placements_left,ranked,created,last_seen,status,rec,region";
+  "placements_left,ranked,created,last_seen,status,rec,region";      // never the webhook
 
 // ------------------------------------------------------------------ small helpers
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -51,8 +51,37 @@ const gauss = (mu, sd) => mu + sd * Math.sqrt(-2 * Math.log(1 - Math.random())) 
 const expected = (a, b) => 1 / (1 + Math.pow(10, -(a - b) / SCALE));
 const r1 = (v) => Math.round(v * 10) / 10;
 const provisionalK = (games, seasonNo) => K_BASE * (1 + (seasonNo <= 0 ? 3.5 : 1.0) * Math.exp(-games / 12));
-const playerK = (games, seasonNo) => K_BASE * (1 + (seasonNo <= 0 ? 1.6 : 1.0) * Math.exp(-games / 8));
+const playerK = provisionalK;      // a human's games move them exactly as far as a bot's do
 const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
+
+// ---- how a human's MMR moves (the app has the same rules in core.py: human_delta)
+// Placement games are worth up to 400 (about 200 against an equal opponent). After that every game
+// moves you at least 50 when the opponent is within two ranks (Gold 1 to Gold 3 is two ranks) and at
+// least 25 when they are further away, and a streak of three or more in either direction makes each
+// game count for more: +15% a game, up to +60%.
+const PLACEMENT_K = 400, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
+const LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];      // Korea's league lines, Bronze floor to Masters 1 top
+function tierIndex(mmr) {
+  for (let i = 0; i < 6; i++) {
+    const lo = LINES[i], hi = LINES[i + 1];
+    if (mmr < hi || i === 5) return i * 3 + clamp(Math.floor((mmr - lo) / ((hi - lo) / 3)), 0, 2);
+  }
+  return 17;
+}
+const streakMult = (n) => (n >= 3 ? Math.min(1.6, 1 + 0.15 * (n - 2)) : 1);
+function humanDelta(p, oppMmr, won, seasonNo) {
+  const placement = p.placements_left > 0;
+  const k = placement ? PLACEMENT_K : playerK(p.s_wins + p.s_losses, seasonNo);
+  const raw = Math.abs(k * ((won ? 1 : 0) - expected(p.mmr, oppMmr)));
+  let mag = Math.max(raw, Math.abs(tierIndex(p.mmr) - tierIndex(oppMmr)) <= 2 ? MIN_NEAR : MIN_FAR);
+  if (!placement) {
+    const run = won ? (p.streak > 0 ? p.streak + 1 : 1) : (p.streak < 0 ? -p.streak + 1 : 1);
+    mag *= streakMult(run);
+  }
+  return won ? mag : -mag;
+}
+// The first day of a season everyone wants their rank back: people play far more than usual.
+const DAY_ONE_BOOST = 2.5;
 const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * b.skill; };
 const seasonKey = (ts) => new Date(ts * 1000).toISOString().slice(0, 7);
 function seasonEnd(ts) {
@@ -94,7 +123,7 @@ const SCHEMA = [
     losses INTEGER DEFAULT 0, s_wins INTEGER DEFAULT 0, s_losses INTEGER DEFAULT 0, streak INTEGER DEFAULT 0,
     best_streak INTEGER DEFAULT 0, placements_left INTEGER DEFAULT 5, ranked INTEGER DEFAULT 0, created REAL,
     last_seen REAL DEFAULT 0, status TEXT DEFAULT '{}', last_opps TEXT DEFAULT '[]', rec TEXT DEFAULT '{}',
-    banned INTEGER DEFAULT 0, region TEXT DEFAULT 'NA')`,
+    banned INTEGER DEFAULT 0, region TEXT DEFAULT 'NA', webhook TEXT DEFAULT '')`,
   // a / b: bot id, or minus the player id for a human
   `CREATE TABLE IF NOT EXISTS games (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, a INTEGER, b INTEGER, winner INTEGER, map TEXT, dur INTEGER,
@@ -110,7 +139,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
   "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
 ];
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -120,7 +149,7 @@ async function init(env, now) {
     stmts.push(run(env, `INSERT OR IGNORE INTO bots (${cols.join(",")}) SELECT ${pick} FROM json_each(?1)`, chunk));
   }
   const t = Math.floor(now / STEP) * STEP;
-  const kv = { sim_time: t, state: "{}", season_key: seasonKey(now), season_no: 0, created: t, version: VERSION, schema: 2 };
+  const kv = { sim_time: t, state: "{}", season_key: seasonKey(now), season_no: 0, created: t, season_start: t, version: VERSION, schema: 2 };
   for (const [k, v] of Object.entries(kv)) {
     stmts.push(run(env, "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", k, String(v)));
   }
@@ -146,6 +175,30 @@ function habits(id, pot, bg) {
 }
 
 // Bring a database made by an older version of this service up to date. Safe to run twice.
+// Everybody back to the start line: records wiped, placements again, every bot on the same MMR (the
+// average of how they actually play) to earn its rank from there. How good each bot is does not change.
+function fullReset(env, t) {
+  return [
+    run(env, "INSERT INTO meta (key, value) SELECT 'start_mmr', round(avg(skill)) FROM bots WHERE state=0 ON CONFLICT(key) DO UPDATE SET value=excluded.value"),
+    run(env, `UPDATE players SET mmr=(SELECT CAST(value AS REAL) FROM meta WHERE key='start_mmr'), peak=0, season_peak=0, wins=0, losses=0, s_wins=0, s_losses=0, streak=0,
+        best_streak=0, placements_left=${PLACEMENTS}, ranked=0, last_opps='[]', rec='{}', status='{}'`),
+    run(env, `UPDATE bots SET mmr=(SELECT CAST(value AS REAL) FROM meta WHERE key='start_mmr'), peak=0, season_peak=0, wins=0, losses=0,
+        s_wins=0, s_losses=0, streak=0, perf=0, last_played=0, last_opp=0, rec='{}'`),
+    run(env, "DELETE FROM games"),
+    run(env, "DELETE FROM holds"),
+    run(env, "DELETE FROM pro_events"),
+    run(env, "DELETE FROM pro_points"),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster','world') OR key LIKE 'season_2%'"),
+    setMeta(env, "state", "{}"),
+    setMeta(env, "sim_time", t),
+    setMeta(env, "season_no", 0),
+    setMeta(env, "season_key", seasonKey(t)),
+    setMeta(env, "season_start", t),
+    setMeta(env, "created", t),
+    setMeta(env, "reset_at", t),
+  ];
+}
+
 async function upgrade(env, from, now) {
   const stmts = SCHEMA.map((x) => env.DB.prepare(x));
   if (from >= 1 && from < 4) {
@@ -162,7 +215,12 @@ async function upgrade(env, from, now) {
     }
     stmts.push(run(env, "UPDATE bots SET joined=(SELECT value FROM meta WHERE key='season_key') WHERE state=0 AND joined=''"));
   }
+  if (from >= 1 && from < 5) {
+    const cols = await all(env, "SELECT name FROM pragma_table_info('players')");
+    if (!cols.some((c) => c.name === "webhook")) stmts.push(run(env, "ALTER TABLE players ADD COLUMN webhook TEXT DEFAULT ''"));
+  }
   await batch(env, stmts);
+  if (from >= 3 && from < 5) await batch(env, fullReset(env, Math.floor(now / STEP) * STEP));
   if (from < 3) {
     const rows = await all(env, "SELECT id, pot, bg FROM bots");
     // Everyone started at 2600 MMR, but the average player here plays like about 2900, so a bot's
@@ -200,7 +258,10 @@ async function getMeta(env, keys, now) {
   }
   if (want !== keys) {
     const have = Number((rows.find((r) => r.key === "schema") || {}).value) || 1;
-    if (have < SCHEMA_VERSION) await upgrade(env, have, now || Date.now() / 1000);
+    if (have < SCHEMA_VERSION) {
+      await upgrade(env, have, now || Date.now() / 1000);
+      rows = await all(env, sql, ...want);        // an upgrade can change what was just read (a reset does)
+    }
   }
   const out = {};
   for (const r of rows) out[r.key] = r.value;
@@ -273,8 +334,9 @@ const gameInsert = (env, rows) => run(env,
   JSON.stringify(rows));
 
 async function tick(env, now, maxSteps = 10) {
-  const m = await getMeta(env, ["sim_time", "state", "season_key", "season_no", "usage"], now);
+  const m = await getMeta(env, ["sim_time", "state", "season_key", "season_no", "usage", "season_start"], now);
   let t = Number(m.sim_time);
+  let seasonStart = Number(m.season_start) || 0;
   let key = m.season_key;
   let seasonNo = Number(m.season_no) || 0;
   const st = JSON.parse(m.state || "{}");
@@ -360,8 +422,8 @@ async function tick(env, now, maxSteps = 10) {
       slot = s2;
       const k2 = seasonKey(t);
       if (k2 !== key) {
-        await flush(newSeason(env, k2, seasonNo + 1, [...busy, ...holds]));
-        key = k2; seasonNo += 1; cache.clear();
+        await flush(newSeason(env, k2, seasonNo + 1, [...busy, ...holds], t));
+        key = k2; seasonNo += 1; seasonStart = t; cache.clear();
       }
       const d2 = Math.floor((t + 4 * 3600) / 86400);
       if (d2 !== day) {
@@ -377,11 +439,12 @@ async function tick(env, now, maxSteps = 10) {
       }
       const slim = JSON.parse((await first(env, "SELECT json_group_array(json_array(id,activity,tz,night)) AS j FROM bots WHERE state=0")).j);
       const alive = new Set();
+      const rush = t - seasonStart < 86400 ? DAY_ONE_BOOST : 1;
       for (const [id, activity, tz, night] of slim) {
         alive.add(id);
         if (sessions[id] !== undefined) continue;
         const mean = 2.0 + activity * 0.6;
-        if (Math.random() < (activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
+        if (Math.random() < (rush * activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
           const n = 1 + Math.floor(-Math.log(1 - Math.random()) * mean);
           const start = t + uniform(0, SLOT);
           sessions[id] = start + n * uniform(780, 1080);
@@ -470,8 +533,9 @@ function newDay(env, t) {
 
 // A new month: season records reset, everyone plays placements again (MMR carries over), a few
 // people quit and the same number of new accounts appear from the reserve.
-function newSeason(env, key, seasonNo, busy) {
+function newSeason(env, key, seasonNo, busy, t) {
   return [
+    setMeta(env, "season_start", t),
     run(env, `INSERT INTO meta (key, value) SELECT 'season_' || (SELECT value FROM meta WHERE key='season_key'),
         (SELECT json_group_array(json_array(name, round(mmr), kind)) FROM (
           SELECT name, mmr, 0 AS kind FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}
@@ -619,8 +683,8 @@ async function friendGame(env, p, body, now) {
   const expW = expected(w.mmr, l.mmr);
   const result = {};
   const before = { [w.id]: w.mmr, [l.id]: l.mmr };
-  const dw = playerK(w.s_wins + w.s_losses, seasonNo) * (1 - expW);
-  const dl = -playerK(l.s_wins + l.s_losses, seasonNo) * (1 - expW);
+  const dw = humanDelta(w, l.mmr, true, seasonNo);
+  const dl = humanDelta(l, w.mmr, false, seasonNo);
   for (const [x, won, delta, opp] of [[w, true, dw, l], [l, false, dl, w]]) {
     const placement = x.placements_left > 0;
     x.mmr = Math.max(800, x.mmr + delta);
@@ -686,7 +750,7 @@ async function auth(env, req) {
 }
 const mine = (p) => ({ id: p.id, code: p.code, name: p.name, race: p.race, mmr: p.mmr, peak: p.peak, season_peak: p.season_peak,
   wins: p.wins, losses: p.losses, s_wins: p.s_wins, s_losses: p.s_losses, streak: p.streak, best_streak: p.best_streak,
-  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, region: p.region || "NA", rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
+  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, region: p.region || "NA", linked: !!p.webhook, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
 
 async function register(env, body, now) {
   const name = cleanName(body.name);
@@ -697,7 +761,9 @@ async function register(env, body, now) {
   if (taken.n) return fail(409, "That name is taken on the shared ladder. Pick another.");
   if (taken.total >= 2000) return fail(403, "The shared ladder is full.");
   const token = randomHex(24);
-  const mmr = LEAGUE_GUESS[body.league] ?? 2600;
+  // Everyone starts on the same MMR as the bots did (nobody picks a league); placements do the rest.
+  const sm = await first(env, "SELECT value FROM meta WHERE key='start_mmr'");
+  const mmr = Number(sm && sm.value) || START_MMR;
   for (let i = 0; i < 4; i++) {
     try {
       const r = await run(env, "INSERT INTO players (code, token, name, name_l, race, mmr, created, last_seen, placements_left, region) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -774,7 +840,7 @@ async function queue(env, p, body, now) {
   return fail(503, "Nobody is free to play right now. Try again in a moment.");
 }
 
-async function result(env, p, body, now) {
+async function result(env, p, body, now, ctx) {
   const hold = await first(env, "SELECT * FROM holds WHERE player_id=?", p.id);
   if (!hold) return fail(409, "No game in progress.");
   const info = safeParse(hold.info);
@@ -797,7 +863,7 @@ async function result(env, p, body, now) {
   const myRace = RACES.includes(body.my_race) ? body.my_race : (RACES.includes(p.race) ? p.race : "terran");
   const before = p.mmr, bBefore = b.mmr;
   const placement = p.placements_left > 0;
-  const delta = playerK(p.s_wins + p.s_losses, seasonNo) * ((won ? 1 : 0) - expected(p.mmr, est(b)));
+  const delta = humanDelta(p, est(b), won, seasonNo);
   p.mmr = Math.max(800, p.mmr + delta);
   bump(p, won, now);
   p.best_streak = Math.max(p.best_streak, p.streak);
@@ -827,6 +893,27 @@ async function result(env, p, body, now) {
   ]);
   return json({ counted: true, before, after: p.mmr, delta, placement, placements_left: p.placements_left, ranked: !!p.ranked,
     bot: { before: bBefore, after: b.mmr }, me: mine(p) });
+}
+
+// ------------------------------------------------------------------ Discord
+// A player can link a Discord channel (a webhook they paste in Settings). Their own app posts their
+// games there; this sends the same summary to the channels their friends linked, so one channel
+// shows the whole group. The text comes from the player's app, so it is cut to size and can never
+// ping anyone.
+const HOOK_OK = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
+const cleanHook = (u) => (HOOK_OK.test(String(u || "").trim()) ? String(u).trim() : "");
+async function relay(env, ctx, playerIds, text) {
+  text = String(text || "").slice(0, 1800);
+  if (!text.trim() || !playerIds.length) return 0;
+  const ids = JSON.stringify(playerIds);
+  const rows = await all(env, `SELECT DISTINCT p.webhook AS w FROM friends f JOIN players p ON p.id=f.friend_id
+      WHERE f.player_id IN (SELECT value FROM json_each(?1)) AND p.banned=0 AND p.webhook != ''
+      AND p.webhook NOT IN (SELECT webhook FROM players WHERE id IN (SELECT value FROM json_each(?1)))`, ids);
+  const send = Promise.allSettled(rows.slice(0, 8).map((r) => fetch((env.HOOK_BASE || "") + (env.HOOK_BASE ? encodeURIComponent(r.w) : r.w), {
+    method: "POST", headers: { "content-type": "application/json", "user-agent": "KuroLadder" },
+    body: JSON.stringify({ content: text, username: "KuroLadder", allowed_mentions: { parse: [] } }) })));
+  if (ctx && ctx.waitUntil) ctx.waitUntil(send); else await send;
+  return rows.length;
 }
 
 // ------------------------------------------------------------------ public views
@@ -903,7 +990,7 @@ export default {
     await tick(env, Date.now() / 1000);
   },
 
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const now = Date.now() / 1000;
@@ -937,7 +1024,8 @@ export default {
       if (!p) return fail(401, "Not signed in to the shared ladder.");
       if (path === "/ping") return await ping(env, p, body, now);
       if (path === "/queue") return await queue(env, p, body, now);
-      if (path === "/result") return await result(env, p, body, now);
+      if (path === "/result") return await result(env, p, body, now, ctx);
+      if (path === "/relay") return json({ sent: await relay(env, ctx, [p.id], body.summary) });
       if (path === "/cancel") { await run(env, "DELETE FROM holds WHERE player_id=?", p.id).run(); return json({ ok: true }); }
       if (path === "/friend") return await friend(env, p, body, now);
       if (path === "/friend_game") return await friendGame(env, p, body, now);
@@ -945,9 +1033,10 @@ export default {
       if (path === "/me") {
         const race = ["terran", "zerg", "protoss", "random"].includes(body.race) ? body.race : p.race;
         const region = cleanRegion(body.region) || p.region || "NA";
-        await run(env, "UPDATE players SET race=?, region=? WHERE id=?", race, region, p.id).run();
+        const hook = body.webhook === undefined ? (p.webhook || "") : cleanHook(body.webhook);
+        await run(env, "UPDATE players SET race=?, region=?, webhook=? WHERE id=?", race, region, hook, p.id).run();
         if (region !== p.region) await run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')").run();
-        return json({ me: mine({ ...p, race, region }) });
+        return json({ me: mine({ ...p, race, region, webhook: hook }) });
       }
       return fail(404, "Not found.");
     } catch (e) {

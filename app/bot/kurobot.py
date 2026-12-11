@@ -259,6 +259,16 @@ def add_decision_tiers(cfg: dict, mmr: float) -> dict:
     # How bad a fight has to look before it pulls back (lower = smarter about fights)
     cfg["fight_ratio"] = 1.6 if mmr < 4200 else (1.4 if mmr < 4800 else (1.25 if mmr < 5700 else 1.15))
     cfg["harass_size"] = 6 if mmr < 5400 else 8
+    # How long it takes this player to notice something and change what the army is doing (seconds),
+    # and how far off its read of a fight can be. A gold player does not turn the whole army around
+    # the instant something shows up, and does not size up a fight exactly; a pro nearly does.
+    pts = [(1500, 9.0, 0.45), (2400, 6.5, 0.35), (2900, 4.5, 0.28), (3600, 2.5, 0.18), (4800, 1.0, 0.08), (6500, 0.3, 0.03)]
+    m = max(pts[0][0], min(pts[-1][0], mmr))
+    for (m0, d0, j0), (m1, d1, j1) in zip(pts, pts[1:]):
+        if m0 <= m <= m1:
+            f = (m - m0) / (m1 - m0)
+            cfg["decide"], cfg["misjudge"] = d0 + (d1 - d0) * f, j0 + (j1 - j0) * f
+            break
     # Workers can't grow faster than real players at this MMR (rated replays, workers at 8:00:
     # ~39 below 2800, ~48 plat, ~54 diamond, ~56 at 4800+; pros faster). Workers per minute after 12:
     rate_table = [(1500, 3.4), (2400, 3.8), (3000, 4.8), (3600, 5.4), (4800, 5.9), (6500, 7.0)]
@@ -765,6 +775,14 @@ class KuroBot(BotAI):
         threats = self.threats_near_bases()
         if not threats:
             return threats
+        # It takes a moment to register that the base is under attack: longer the lower the rank.
+        now = self.time
+        if getattr(self, "threat_first", None) is None or now - getattr(self, "threat_last", -99) > 8:
+            self.threat_first = now
+            self.threat_lag = self.cfg.get("decide", 0) * random.uniform(0.6, 1.4)
+        self.threat_last = now
+        if now - self.threat_first < self.threat_lag:
+            return threats.subgroup([])
         inc = self.incident
         if inc and not inc["noticed"]:
             # only the part of the attack that isn't the unnoticed raid
@@ -1038,6 +1056,7 @@ class KuroBot(BotAI):
             self.worker_born[unit.tag] = self.time
 
     async def on_step(self, iteration: int):
+        self.last_step_wall = time.time()       # heartbeat for the match runner's freeze watchdog
         # A crash here would forfeit the game (free win for the player), so nothing may escape.
         try:
             await self._step(iteration)
@@ -1396,6 +1415,8 @@ class KuroBot(BotAI):
         w = self.cheese_worker_unit() if self.time > 15 else None
         prods = self.structures(prod)
         busy = w is not None and w.type_id == T.SCV and w.is_constructing_scv
+        # money piling up behind two buildings: add a third, then a fourth (it used to sit on 2,000)
+        n += (1 if self.minerals > 500 else 0) + (1 if self.minerals > 1100 else 0)
         if w and not busy and self.count_with_pending(prod) < n:
             if prod == T.GATEWAY and not self.structures(T.PYLON).closer_than(12, self.cheese_spot):
                 if self.can_afford(T.PYLON) and not self.already_pending(T.PYLON) > (1 if self.supply_left < 3 else 0):
@@ -2444,6 +2465,15 @@ class KuroBot(BotAI):
             army = army.tags_not_in({self.scout_tag})
         return army
 
+    def judged(self, value: float) -> float:
+        """An enemy force as this player reads it: off by up to cfg["misjudge"] either way, and the
+        read only changes every few seconds (so it does not average out by looking again)."""
+        if self.time - getattr(self, "judge_t", -99) > 8:
+            self.judge_t = self.time
+            m = self.cfg.get("misjudge", 0)
+            self.judge_f = 1 + random.uniform(-m, m)
+        return value * self.judge_f
+
     def unit_value(self, units) -> int:
         total = 0
         for u in units:
@@ -2560,8 +2590,15 @@ class KuroBot(BotAI):
         under_attack = bool(threats) and self.unit_value(threats) > 300
         if (not self.attacking and not under_attack and self.time >= getattr(self, "retreat_until", 0)
                 and (army_supply >= self.attack_threshold or self.supply_used >= 190)):
-            self.attacking = True
-            self.log(f"{self.time_formatted} moving out with {army_supply:.0f} army supply")
+            # deciding to go takes a moment too (a few seconds at gold, almost none for a pro)
+            if getattr(self, "go_at", None) is None:
+                self.go_at = self.time + self.cfg.get("decide", 0) * random.uniform(0.5, 1.5)
+            if self.time >= self.go_at:
+                self.go_at = None
+                self.attacking = True
+                self.log(f"{self.time_formatted} moving out with {army_supply:.0f} army supply")
+        elif not self.attacking:
+            self.go_at = None
 
         # ---- attack in WAVES ----
         # Before: every unit, including ones that just hatched at home, was told to attack, and the
@@ -2585,7 +2622,7 @@ class KuroBot(BotAI):
                 wc = wave.center
                 near = self.enemy_units.filter(lambda e: e.type_id not in IGNORE_ENEMY and e.type_id not in WORKERS
                                                and e.distance_to(wc) < 15)
-                if near and self.unit_value(near) > self.cfg["fight_ratio"] * self.unit_value(wave.closer_than(15, wc)):
+                if near and self.judged(self.unit_value(near)) > self.cfg["fight_ratio"] * self.unit_value(wave.closer_than(15, wc)):
                     end = "losing fight, retreating"
             if end:
                 self.log(f"{self.time_formatted} attack over ({end})")
@@ -2620,11 +2657,11 @@ class KuroBot(BotAI):
         inc = self.incident
         overreact = bool(inc and inc["noticed"] and inc["reaction"] == "overreact" and not self.cheese)
         if wave and threats and (self.cfg["micro"] >= 1 or overreact):
-            if overreact or self.unit_value(threats) > max(300, 1.5 * self.unit_value(home)):
+            if overreact or self.judged(self.unit_value(threats)) > max(300, 1.5 * self.unit_value(home)):
                 self.log(f"{self.time_formatted} pulling the army home to defend" + (" (panic)" if overreact else ""))
                 self.attacking = False
                 self.wave_tags = set()
-                self.retreat_until = max(getattr(self, "retreat_until", 0), self.time + 10)   # deal with it before going again
+                self.retreat_until = max(getattr(self, "retreat_until", 0), self.time + 10 + 2 * self.cfg.get("decide", 0))   # deal with it before going again
                 home = army
                 wave = army.tags_in(set())
                 if overreact:

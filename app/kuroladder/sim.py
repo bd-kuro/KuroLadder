@@ -264,11 +264,13 @@ class Sim:
     def start_sessions(self, ts):
         """Every 15 minutes some people sit down to play for a while."""
         r = self.rng
+        # the first day of a season everyone wants their rank back and plays far more than usual
+        rush = 2.5 if ts - season_bounds(ts)[1] < 86400 else 1.0
         for b in self.bots.values():
             if b["id"] in self.sessions:
                 continue
             mean_games = 2.0 + b["activity"] * 0.35
-            p_start = b["activity"] * self.hour_weight(b, ts) / SLOTS_PER_DAY / mean_games
+            p_start = rush * b["activity"] * self.hour_weight(b, ts) / SLOTS_PER_DAY / mean_games
             if r.random() < p_start:
                 games = 1 + int(r.expovariate(1.0 / mean_games))
                 start = ts + r.uniform(0, SESSION_SLOT)

@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.3.3"
+VERSION = "1.4.0"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -120,12 +120,45 @@ def expected(ra: float, rb: float) -> float:
 
 
 def k_factor(games_this_season: int, placement: bool = False, season_no: int = 0) -> float:
-    """The player's version of provisional_k (a little calmer: you told us your league)."""
-    return K_BASE * (1.0 + (1.6 if season_no <= 0 else 1.0) * math.exp(-games_this_season / 8.0))
+    """How far one of YOUR games moves you after placements: exactly the same as a bot's
+    (provisional_k), so nobody on the ladder gains or loses faster than you do."""
+    return provisional_k(games_this_season, season_no)
 
 
 def rating_delta(r_me: float, r_opp: float, won: float, k: float) -> float:
     return k * (won - expected(r_me, r_opp))
+
+
+# ---- how YOUR MMR moves (the shared ladder's service has the same rules: humanDelta in index.js)
+PLACEMENT_K = 400.0       # a placement game is worth up to 400: about 200 against an equal opponent
+MIN_NEAR = 50.0           # every game moves you at least this much when the opponent is within two ranks
+MIN_FAR = 25.0            # ...and at least this much when they are further away
+_TIER_LINES = [BRONZE_FLOOR, 2080, 2600, 2960, 3400, 4680, MASTERS_TIER_TOP]
+
+
+def tier_index(mmr: float) -> int:
+    """Ranks counted from the bottom: Bronze 3 = 0, Bronze 2 = 1 ... Masters 1 = 17."""
+    for i in range(6):
+        lo, hi = _TIER_LINES[i], _TIER_LINES[i + 1]
+        if mmr < hi or i == 5:
+            return i * 3 + int(clamp(math.floor((mmr - lo) / ((hi - lo) / 3.0)), 0, 2))
+    return 17
+
+
+def streak_mult(run: int) -> float:
+    """Third game in a row the same way counts 15% more, then 30%, 45%, and 60% from the sixth on."""
+    return min(1.6, 1.0 + 0.15 * (run - 2)) if run >= 3 else 1.0
+
+
+def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, season_no: int, placement: bool, streak: int) -> float:
+    """Your MMR change for one rated game. `streak` is your streak before this game (+wins / -losses)."""
+    k = PLACEMENT_K if placement else k_factor(games_this_season, False, season_no)
+    raw = abs(k * ((1.0 if won else 0.0) - expected(mmr, opp)))
+    mag = max(raw, MIN_NEAR if abs(tier_index(mmr) - tier_index(opp)) <= 2 else MIN_FAR)
+    if not placement:
+        run = (streak + 1 if streak > 0 else 1) if won else (-streak + 1 if streak < 0 else 1)
+        mag *= streak_mult(run)
+    return mag if won else -mag
 
 
 def season_bounds(ts: float):
