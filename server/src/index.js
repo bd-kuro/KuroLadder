@@ -86,7 +86,8 @@ function humanDelta(p, oppMmr, won, seasonNo) {
   return won ? mag : -mag;
 }
 // The first day of a season everyone wants their rank back: people play far more than usual.
-const DAY_ONE_BOOST = 2.5;
+// The first hours are the busiest of all (everyone piles in at once).
+const DAY_ONE_BOOST = 3, OPENING_HOURS = 3, OPENING_BOOST = 6;
 const est = (b) => { const w = Math.min(1, (b.s_wins + b.s_losses) / 20); return w * b.mmr + (1 - w) * b.skill; };
 const seasonKey = (ts) => new Date(ts * 1000).toISOString().slice(0, 7);
 function seasonEnd(ts) {
@@ -444,7 +445,7 @@ async function tick(env, now, maxSteps = 10) {
       }
       const slim = JSON.parse((await first(env, "SELECT json_group_array(json_array(id,activity,tz,night)) AS j FROM bots WHERE state=0")).j);
       const alive = new Set();
-      const rush = t - seasonStart < 86400 ? DAY_ONE_BOOST : 1;
+      const rush = t - seasonStart < OPENING_HOURS * 3600 ? OPENING_BOOST : t - seasonStart < 86400 ? DAY_ONE_BOOST : 1;
       for (const [id, activity, tz, night] of slim) {
         alive.add(id);
         if (sessions[id] !== undefined) continue;
