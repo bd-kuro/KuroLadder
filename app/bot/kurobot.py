@@ -445,6 +445,23 @@ def default_profile(mmr: float = 3000) -> dict:
     return dict(name="KuroBot", style="standard", manner="neutral", talk=0.3, panic=0.4, tilt=0.3, gg="normal")
 
 
+def hopeless(t, workers, peak_workers, minerals, army_supply, mine, seen) -> bool:
+    """True when any player would call the game over: the economy is gone and the enemy army it has
+    seen in the last 90 seconds is clearly bigger than its own. Used at every rank."""
+    if t < 360:
+        return False
+    # Economy wiped out (had a real one, now a handful of workers) and outgunned.
+    if workers <= 8 and peak_workers >= 30 and minerals < 1500 and seen > 1.2 * max(1, mine):
+        return True
+    # Few workers, no money to rebuild, clearly outgunned.
+    if workers <= 8 and minerals < 500 and seen > 1.5 * max(1, mine):
+        return True
+    # No army left, nothing banked, and a real army is on the way.
+    if workers <= 12 and army_supply < 10 and minerals < 500 and seen > 1500:
+        return True
+    return False
+
+
 class KuroBot(BotAI):
     def __init__(self, level: str = "plat", profile: dict | None = None):
         super().__init__()
@@ -474,6 +491,7 @@ class KuroBot(BotAI):
         self.last_army = -99.0
         self.last_distribute = -99.0
         self.idle_since = {}
+        self.gas_short_since = {}   # gas building tag -> when it was first seen short of workers
         self.worker_born = {}
         self.attacking = False
         self.attack_threshold = self.cfg["attack_supply"]
@@ -848,8 +866,16 @@ class KuroBot(BotAI):
         army_supply = sum(self.calculate_supply_cost(u.type_id) for u in army)
         workers = self.workers.amount
         enemy_army = self.enemy_units.filter(lambda e: e.type_id not in IGNORE_ENEMY and e.type_id not in WORKERS)
+        # What it has seen of the enemy army lately (it only knows what is on its screen).
+        mine = self.unit_value(army)
+        seen_now = self.unit_value(enemy_army)
+        self.enemy_seen = [(t, v) for t, v in getattr(self, "enemy_seen", []) if self.time - t < 90] + [(self.time, seen_now)]
+        seen = max(v for _, v in self.enemy_seen)
+        self.peak_workers = max(getattr(self, "peak_workers", 12), workers)
         lost = False
         if workers == 0 and (not self.townhalls or self.minerals < 50):
+            lost = True
+        elif hopeless(self.time, workers, self.peak_workers, self.minerals, army_supply, mine, seen):
             lost = True
         elif workers <= 3 and army_supply < 8 and self.minerals < 400:
             lost = True
@@ -872,8 +898,8 @@ class KuroBot(BotAI):
             return False
         if self.lost_since is None:
             self.lost_since = self.time
-            # "never" players make you finish it for a while longer; everyone else takes a moment to accept it
-            self.leave_delay = random.uniform(40, 80) if gg == "never" else random.uniform(1.5, 6.0)
+            # "never" players hang on a while and leave without a word; everyone else takes a moment to accept it
+            self.leave_delay = random.uniform(20, 35) if gg == "never" else random.uniform(1.5, 6.0)
         if self.time - self.lost_since < self.leave_delay:
             return False
         self.left_game = True
@@ -1136,6 +1162,24 @@ class KuroBot(BotAI):
         slack = int(round((1 - att) * 14))   # extra workers left on a mineral line before anyone transfers them
         bases = self.townhalls.ready
         gas_buildings = self.gas_buildings.ready
+
+        # Gas first. Everyone sends workers into a finished gas building; lower ranks take a few
+        # seconds to notice. (Before, gas only ever got idle or surplus workers, so a base that was
+        # not over-saturated could leave its gas empty for minutes and the whole build stalled.)
+        mineral_tags = {m.tag for m in self.mineral_field if any(m.distance_to(b) <= 8 for b in bases)}
+        for g in gas_buildings:
+            if not g.vespene_contents or g.surplus_harvesters >= 0:
+                self.gas_short_since.pop(g.tag, None)
+                continue
+            since = self.gas_short_since.setdefault(g.tag, now)
+            if now - since < (1 - att) * 15:
+                continue
+            free = self.workers.filter(lambda w: w.order_target in mineral_tags and not w.is_carrying_resource)
+            if not free:
+                continue
+            for w in free.closest_n_units(g, -g.surplus_harvesters):
+                w.gather(g)
+            self.gas_short_since[g.tag] = now + 6     # let them arrive before counting again
 
         # list of places that need more workers
         deficit_mining_places = []
@@ -1897,8 +1941,8 @@ class KuroBot(BotAI):
         marines = self.units(T.MARINE).amount
         marauders = self.units(T.MARAUDER).amount
         for b in self.structures(T.BARRACKS).ready:
-            if not b.has_add_on and self.addon_tries.get(b.tag, 0) < 10:
-                continue
+            if not b.has_add_on and self.addon_tries.get(b.tag, 0) < 10 and self.vespene >= 50:
+                continue    # about to get its add-on; with no gas for one it makes marines meanwhile
             slots = 2 if b.has_reactor else 1
             if len(b.orders) >= slots:
                 continue
@@ -2513,7 +2557,8 @@ class KuroBot(BotAI):
             self.poke_end = None
             self.attacking = False
         # After a retreat it regroups for a while instead of walking straight back in.
-        if (not self.attacking and self.time >= getattr(self, "retreat_until", 0)
+        under_attack = bool(threats) and self.unit_value(threats) > 300
+        if (not self.attacking and not under_attack and self.time >= getattr(self, "retreat_until", 0)
                 and (army_supply >= self.attack_threshold or self.supply_used >= 190)):
             self.attacking = True
             self.log(f"{self.time_formatted} moving out with {army_supply:.0f} army supply")
@@ -2579,6 +2624,7 @@ class KuroBot(BotAI):
                 self.log(f"{self.time_formatted} pulling the army home to defend" + (" (panic)" if overreact else ""))
                 self.attacking = False
                 self.wave_tags = set()
+                self.retreat_until = max(getattr(self, "retreat_until", 0), self.time + 10)   # deal with it before going again
                 home = army
                 wave = army.tags_in(set())
                 if overreact:

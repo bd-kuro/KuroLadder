@@ -1,7 +1,7 @@
 {
- "version": "1.3.2",
- "notes": "Learn tab: corrected three patch notes (Psionic Storm is 110 damage over 6 seconds, Energy Recharge wording, Immortal).\nPro Cups on the shared ladder now use the same Grandmaster line as the app (5300 MMR).",
+ "version": "1.3.3",
+ "notes": "Bots: fixed gas. Bots only put workers on gas by accident, so many of them floated thousands of minerals with no army for the first five minutes. They now staff gas like a player does and open properly.\nBots: give up when the game is plainly over (economy gone and clearly outgunned) instead of making you hunt down every building. The ones who never say gg still leave late, without a word.\nBots: fixed the army flipping between attacking and defending every second when its base was hit.",
  "file": "update/KuroLadder_update.zip",
- "size": 398568,
- "sha256": "ac632dc60283951b8eea6f246797873d76472b81d0c2b5fe7f718cd674336843"
+ "size": 399428,
+ "sha256": "04c742494c98b396998b3b3def5b254aabbc1347e031ae270387e0b2d421961c"
 }
