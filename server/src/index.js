@@ -91,7 +91,12 @@ const SCHEMA = [
   // a bot that a human is playing right now (kept out of the simulated queue)
   "CREATE TABLE IF NOT EXISTS holds (bot_id INTEGER PRIMARY KEY, player_id INTEGER UNIQUE, created REAL, until REAL, info TEXT)",
   "CREATE TABLE IF NOT EXISTS friends (player_id INTEGER, friend_id INTEGER, added REAL, PRIMARY KEY (player_id, friend_id))",
+  // a game between two friends, reported by both of their apps from the replay each one has
+  "CREATE TABLE IF NOT EXISTS friend_games (key TEXT PRIMARY KEY, p1 INTEGER, o1 TEXT, info TEXT, created REAL, done INTEGER DEFAULT 0, p2 INTEGER)",
+  "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
+  "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
 ];
+const SCHEMA_VERSION = 2;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -101,7 +106,7 @@ async function init(env, now) {
     stmts.push(run(env, `INSERT OR IGNORE INTO bots (${cols.join(",")}) SELECT ${pick} FROM json_each(?1)`, chunk));
   }
   const t = Math.floor(now / STEP) * STEP;
-  const kv = { sim_time: t, state: "{}", season_key: seasonKey(now), season_no: 0, created: t, version: VERSION };
+  const kv = { sim_time: t, state: "{}", season_key: seasonKey(now), season_no: 0, created: t, version: VERSION, schema: SCHEMA_VERSION };
   for (const [k, v] of Object.entries(kv)) {
     stmts.push(run(env, "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", k, String(v)));
   }
@@ -109,17 +114,24 @@ async function init(env, now) {
   await env.DB.batch(stmts);
 }
 
+// New tables for a database that was created by an older version of this service.
+async function upgrade(env) {
+  await env.DB.batch([...SCHEMA.map((x) => env.DB.prepare(x)), setMeta(env, "schema", SCHEMA_VERSION)]);
+}
+
 async function getMeta(env, keys, now) {
-  const sql = `SELECT key, value FROM meta WHERE key IN (${keys.map(() => "?").join(",")})`;
+  const want = keys.includes("sim_time") && !keys.includes("schema") ? [...keys, "schema"] : keys;
+  const sql = `SELECT key, value FROM meta WHERE key IN (${want.map(() => "?").join(",")})`;
   let rows;
   try {
-    rows = await all(env, sql, ...keys);
+    rows = await all(env, sql, ...want);
     if (!rows.length && keys.includes("sim_time")) throw new Error("no such table: empty");
   } catch (e) {
     if (!String(e && e.message).includes("no such table")) throw e;
     await init(env, now || Date.now() / 1000);
-    rows = await all(env, sql, ...keys);
+    rows = await all(env, sql, ...want);
   }
+  if (want !== keys && !rows.some((r) => r.key === "schema" && Number(r.value) >= SCHEMA_VERSION)) await upgrade(env);
   const out = {};
   for (const r of rows) out[r.key] = r.value;
   return out;
@@ -219,7 +231,7 @@ async function tick(env, now, maxSteps = 10) {
     }
     if (games.length) { stmts.push(gameInsert(env, games)); games = []; }
     stmts.push(setMeta(env, "sim_time", t));
-    stmts.push(setMeta(env, "state", JSON.stringify({ sessions, ready, live, hist })));
+    stmts.push(setMeta(env, "state", JSON.stringify({ sessions, ready, live, hist, pro_week: st.pro_week || null })));
     stmts.push(...extra);
     await env.DB.batch(stmts);
   };
@@ -273,6 +285,12 @@ async function tick(env, now, maxSteps = 10) {
         day = d2;
         await flush(newDay(env, t));
         cache.clear();
+      }
+      const wk = proWeek(t);
+      if (wk && st.pro_week !== wk) {
+        st.pro_week = wk;
+        await flush();
+        await runProCup(env, t, key, wk);
       }
       const slim = JSON.parse((await first(env, "SELECT json_group_array(json_array(id,activity,tz,night)) AS j FROM bots WHERE state=0")).j);
       const alive = new Set();
@@ -344,6 +362,7 @@ function newDay(env, t) {
         WHERE state=0 AND ${PCT} < 180`),
     run(env, "DELETE FROM games WHERE id < (SELECT MAX(id) FROM games) - ?1", KEEP_GAMES),
     run(env, "DELETE FROM holds WHERE until < ?1", t),
+    run(env, "DELETE FROM friend_games WHERE created < ?1", t - 30 * 86400),
   ];
 }
 
@@ -366,6 +385,164 @@ function newSeason(env, key, seasonNo, busy) {
     setMeta(env, "season_no", seasonNo),
     run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
   ];
+}
+
+// ------------------------------------------------------------------ the pro circuit
+// One Pro Cup is played out between the top 16 Grandmaster bots every Saturday at 20:00 UTC, once
+// there are 16 of them. Humans who are Grandmaster enter Pro Cup Opens from their own app and
+// report where they finished; both feed the same standings.
+const PRO_SEEDS = [0, 15, 7, 8, 3, 12, 4, 11, 1, 14, 6, 9, 2, 13, 5, 10];
+const PRO_BO = [3, 3, 3, 5];
+const PRO_POINTS = [5, 15, 35, 60, 100];
+const PRO_PLACES = { "Top 16": 5, "Top 8": 15, "Top 4": 35, "Runner-up": 60, Champion: 100 };
+function proWeek(t) {
+  const d = new Date(t * 1000);
+  if (d.getUTCDay() !== 6 || d.getUTCHours() < 20) return null;
+  return d.toISOString().slice(0, 10);
+}
+async function runProCup(env, t, key, week) {
+  const top = await all(env, `SELECT ${SIM_FIELDS} FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS} AND mmr>=5000 ORDER BY mmr DESC LIMIT 16`);
+  if (top.length < 16) return false;
+  const entrants = top.map((b, i) => ({ pid: b.id, name: b.name, race: b.race, mmr: Math.round(b.mmr), seed: i + 1 }));
+  const bracket = [[]];
+  for (let i = 0; i < 16; i += 2) bracket[0].push({ a: PRO_SEEDS[i], b: PRO_SEEDS[i + 1], wins: [0, 0], winner: null, games: [] });
+  for (let n = 4; n >= 1; n = Math.floor(n / 2)) bracket.push(Array.from({ length: n }, () => ({ a: null, b: null, wins: [0, 0], winner: null, games: [] })));
+  const out = {};
+  let champion = null;
+  for (let r = 0; r < bracket.length; r++) {
+    const need = Math.floor(PRO_BO[r] / 2) + 1;
+    bracket[r].forEach((m, idx) => {
+      const A = top[m.a], B = top[m.b];
+      while (Math.max(m.wins[0], m.wins[1]) < need) {
+        const map = choice(MAPS);
+        const aWon = Math.random() < winProb(A, B, raceFor(A), raceFor(B), map);
+        m.wins[aWon ? 0 : 1] += 1;
+        m.games.push({ map, dur: duration(A, B)[0], w: aWon ? 0 : 1 });
+      }
+      m.winner = m.wins[0] > m.wins[1] ? m.a : m.b;
+      out[String(m.winner === m.a ? m.b : m.a)] = r;
+      if (r + 1 < bracket.length) bracket[r + 1][Math.floor(idx / 2)][idx % 2 === 0 ? "a" : "b"] = m.winner;
+      else champion = m.winner;
+    });
+  }
+  const n = (await first(env, "SELECT COUNT(*) AS n FROM pro_events WHERE season=?", key)).n + 1;
+  const state = { kind: "pro", size: 16, bo: PRO_BO, rounds: ["Round of 16", "Quarterfinals", "Semifinals", "Final"], entrants, bracket, champion, out };
+  await run(env, "INSERT OR IGNORE INTO pro_events (season, week, name, ts, state) VALUES (?,?,?,?,?)", key, week, `Pro Cup Week ${n}`, t, JSON.stringify(state)).run();
+  return true;
+}
+async function proView(env, now) {
+  const m = await getMeta(env, ["season_key"], now);
+  const key = m.season_key;
+  const [evs, pts] = await env.DB.batch([
+    run(env, "SELECT id, name, ts, state FROM pro_events WHERE season=? ORDER BY ts DESC LIMIT 8", key),
+    run(env, "SELECT pp.player_id, pp.points, pp.events, pp.titles, p.name, p.race, p.mmr FROM pro_points pp JOIN players p ON p.id=pp.player_id WHERE pp.season=? AND p.banned=0", key),
+  ]);
+  const table = new Map();
+  const events = [];
+  for (const e of evs.results) {
+    const st = JSON.parse(e.state);
+    st.entrants.forEach((en, i) => {
+      const points = st.champion === i ? PRO_POINTS[4] : PRO_POINTS[Number(st.out[String(i)] || 0)];
+      const row = table.get(en.pid) || { pid: en.pid, name: en.name, race: en.race, mmr: en.mmr, points: 0, events: 0, titles: 0 };
+      row.points += points; row.events += 1; row.titles += st.champion === i ? 1 : 0;
+      table.set(en.pid, row);
+    });
+    events.push({ id: e.id, name: e.name, ts: e.ts, champion: st.entrants[st.champion].name, champion_pid: st.entrants[st.champion].pid, state: st });
+  }
+  for (const h of pts.results) table.set(-h.player_id, { pid: -h.player_id, name: h.name, race: h.race, mmr: Math.round(h.mmr), points: h.points, events: h.events, titles: h.titles });
+  const standings = [...table.values()].sort((a, b) => b.points - a.points || b.titles - a.titles);
+  return json({ season: key, events, standings });
+}
+
+// A human finished a tournament in their app: remember the trophy, and pro points for a Pro Cup Open.
+async function trophy(env, p, body, now) {
+  const kind = ["cup", "major", "pro"].includes(body.kind) ? body.kind : null;
+  const place = String(body.place || "");
+  if (!kind || !(place in PRO_PLACES)) return fail(400, "Unknown tournament result.");
+  const rec = safeParse(p.rec);
+  if (now - (rec.trophy_at || 0) < 240) return fail(429, "That was too quick after your last tournament.");
+  if (kind === "pro" && !(p.ranked && p.mmr >= 5000)) return fail(403, "Pro Cups are for Grandmasters.");
+  const tr = (rec.trophies ||= {});
+  tr[`${kind}:${place}`] = (tr[`${kind}:${place}`] || 0) + 1;
+  rec.trophy_at = now;
+  const stmts = [run(env, "UPDATE players SET rec=? WHERE id=?", JSON.stringify(rec), p.id)];
+  if (kind === "pro") {
+    const m = await getMeta(env, ["season_key"], now);
+    stmts.push(run(env, `INSERT INTO pro_points (player_id, season, points, events, titles) VALUES (?1, ?2, ?3, 1, ?4)
+        ON CONFLICT(player_id, season) DO UPDATE SET points=points+?3, events=events+1, titles=titles+?4`,
+      p.id, m.season_key, PRO_PLACES[place], place === "Champion" ? 1 : 0));
+  }
+  await env.DB.batch(stmts);
+  return json({ ok: true, trophies: tr });
+}
+
+// ------------------------------------------------------------------ ranked games between friends
+// Both players' apps find the same replay in their own StarCraft II folder and report it under the
+// same key. Nothing is rated until both have reported and agree on who won, and only friends pair up.
+function mineAfter(p, extra) { return { ...extra, me: mine(p) }; }
+async function friendGame(env, p, body, now) {
+  const key = String(body.key || "").toLowerCase();
+  if (!/^[0-9a-f]{16,64}$/.test(key)) return fail(400, "Bad game key.");
+  const outcome = body.outcome === "win" ? "win" : body.outcome === "loss" ? "loss" : null;
+  if (!outcome) return fail(400, "Bad result.");
+  const row = await first(env, "SELECT * FROM friend_games WHERE key=?", key);
+  if (!row) {
+    const info = { dur: clamp(Math.floor(Number(body.duration) || 0), 0, 4 * 3600), map: String(body.map || "").slice(0, 40),
+      race: RACES.includes(body.my_race) ? body.my_race : "", opp_race: RACES.includes(body.opp_race) ? body.opp_race : "",
+      opp_name: String(body.opp_name || "").slice(0, 24) };
+    await run(env, "INSERT OR IGNORE INTO friend_games (key, p1, o1, info, created) VALUES (?,?,?,?,?)", key, p.id, outcome, JSON.stringify(info), now).run();
+    return json({ status: "waiting" });
+  }
+  const info = safeParse(row.info);
+  if (row.done) {
+    if (row.done === 1 && (row.p1 === p.id || row.p2 === p.id)) return json(mineAfter(p, { status: "rated", ...(info.result || {})[String(p.id)] }));
+    return json({ status: row.done === 2 ? "conflict" : "already" });
+  }
+  if (row.p1 === p.id) return json({ status: now - row.created > 48 * 3600 ? "expired" : "waiting" });
+  if (now - row.created > 48 * 3600) return json({ status: "expired" });
+  const fr = await first(env, "SELECT added FROM friends WHERE player_id=? AND friend_id=?", p.id, row.p1);
+  if (!fr) return json({ status: "not_friends" });
+  if (outcome === row.o1) {
+    await run(env, "UPDATE friend_games SET done=2, p2=? WHERE key=? AND done=0", p.id, key).run();
+    return json({ status: "conflict" });
+  }
+  const other = await first(env, "SELECT * FROM players WHERE id=? AND banned=0", row.p1);
+  if (!other) return json({ status: "expired" });
+  const claim = await run(env, "UPDATE friend_games SET done=1, p2=? WHERE key=? AND done=0", p.id, key).run();
+  if (claim.meta.changes !== 1) return json({ status: "already" });
+  const m = await getMeta(env, ["season_no"], now);
+  const seasonNo = Number(m.season_no) || 0;
+  const [w, l] = outcome === "win" ? [p, other] : [other, p];
+  const raceOf = (x) => (x.id === other.id ? info.race : info.opp_race) || x.race;
+  const expW = expected(w.mmr, l.mmr);
+  const result = {};
+  const before = { [w.id]: w.mmr, [l.id]: l.mmr };
+  const dw = playerK(w.s_wins + w.s_losses, seasonNo) * (1 - expW);
+  const dl = -playerK(l.s_wins + l.s_losses, seasonNo) * (1 - expW);
+  for (const [x, won, delta, opp] of [[w, true, dw, l], [l, false, dl, w]]) {
+    const placement = x.placements_left > 0;
+    x.mmr = Math.max(800, x.mmr + delta);
+    bump(x, won, now);
+    x.best_streak = Math.max(x.best_streak, x.streak);
+    if (placement) { x.placements_left -= 1; if (x.placements_left === 0) { x.ranked = 1; x.season_peak = x.mmr; } }
+    if (x.ranked) { x.peak = Math.max(x.peak, x.mmr); x.season_peak = Math.max(x.season_peak, x.mmr); }
+    addRecord(x, won, raceOf(opp), info.map);
+    result[String(x.id)] = { before: before[x.id], after: x.mmr, delta: x.mmr - before[x.id], placement, placements_left: x.placements_left,
+      ranked: !!x.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] } };
+  }
+  for (const x of [w, l]) result[String(x.id)].opp.after = (x.id === w.id ? l : w).mmr;
+  info.result = result;
+  const upd = (x) => run(env, `UPDATE players SET mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?, best_streak=?,
+      placements_left=?, ranked=?, rec=? WHERE id=?`, x.mmr, x.peak, x.season_peak, x.wins, x.losses, x.s_wins, x.s_losses, x.streak,
+    x.best_streak, x.placements_left, x.ranked, JSON.stringify(x.rec), x.id);
+  await env.DB.batch([
+    upd(w), upd(l),
+    gameInsert(env, [[now, -w.id, -l.id, -w.id, info.map, info.dur, r1(before[w.id]), r1(before[l.id]), r1(dw), "friend game",
+      raceOf(w), raceOf(l), r1(w.mmr), r1(l.mmr), w.name, l.name, null]]),
+    run(env, "UPDATE friend_games SET info=? WHERE key=?", JSON.stringify(info), key),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
+  ]);
+  return json(mineAfter(p, { status: "rated", ...result[String(p.id)] }));
 }
 
 // What every app shows on its home page, built once a minute so reading it costs one row.
@@ -407,7 +584,7 @@ async function auth(env, req) {
 }
 const mine = (p) => ({ id: p.id, code: p.code, name: p.name, race: p.race, mmr: p.mmr, peak: p.peak, season_peak: p.season_peak,
   wins: p.wins, losses: p.losses, s_wins: p.s_wins, s_losses: p.s_losses, streak: p.streak, best_streak: p.best_streak,
-  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, rec: safeParse(p.rec) });
+  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
 
 async function register(env, body, now) {
   const name = cleanName(body.name);
@@ -639,6 +816,7 @@ export default {
         if (path === "/world") { const m = await getMeta(env, ["world"], now); return json(m.world || "null"); }
         if (path === "/ladder") return await ladder(env, now);
         if (path === "/roster") return await roster(env, now);
+        if (path === "/pro") return await proView(env, now);
         if (path === "/profile") return await profile(env, Number(url.searchParams.get("id")) || 0);
         return fail(404, "Not found.");
       }
@@ -656,6 +834,8 @@ export default {
       if (path === "/result") return await result(env, p, body, now);
       if (path === "/cancel") { await run(env, "DELETE FROM holds WHERE player_id=?", p.id).run(); return json({ ok: true }); }
       if (path === "/friend") return await friend(env, p, body, now);
+      if (path === "/friend_game") return await friendGame(env, p, body, now);
+      if (path === "/trophy") return await trophy(env, p, body, now);
       if (path === "/me") {
         const race = ["terran", "zerg", "protoss", "random"].includes(body.race) ? body.race : p.race;
         await run(env, "UPDATE players SET race=? WHERE id=?", race, p.id).run();
@@ -672,6 +852,7 @@ export default {
 async function admin(env, req, path, body, now) {
   if (!env.ADMIN_KEY || req.headers.get("x-admin-key") !== env.ADMIN_KEY) return fail(403, "Not allowed.");
   if (path === "/admin/tick") return json(await tick(env, Number(body.now) || now, Number(body.steps) || 10));
+  if (path === "/admin/procup") return json({ ran: await runProCup(env, now, seasonKey(now), String(body.week || "test-" + Math.floor(now))) });
   if (path === "/admin/ban") { await run(env, "UPDATE players SET banned=?1 WHERE name_l=?2", body.undo ? 0 : 1, String(body.name || "").toLowerCase()).run(); return json({ ok: true }); }
   if (path === "/admin/sql" && env.ALLOW_SQL) return json(await all(env, String(body.sql)));
   return fail(404, "Not found.");

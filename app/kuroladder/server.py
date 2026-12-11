@@ -414,7 +414,7 @@ def main(open_window=True, port=None):
                 update_mod.check()
             except Exception:
                 pass
-            time.sleep(3 * 3600 + 60)
+            time.sleep(15 * 60)          # one tiny request; a new version shows up within about a quarter of an hour
 
     threading.Thread(target=updates, daemon=True).start()
     url = f"http://127.0.0.1:{port}/"

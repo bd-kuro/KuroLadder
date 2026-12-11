@@ -46,7 +46,7 @@ def _get(url, timeout=10):
 def check(force=False):
     """Ask GitHub for the newest release. Quietly does nothing if offline."""
     with _lock:
-        if not force and time.time() - STATE["checked"] < 3 * 3600:
+        if not force and time.time() - STATE["checked"] < 10 * 60:
             return dict(STATE)
         STATE["checked"] = time.time()
     try:

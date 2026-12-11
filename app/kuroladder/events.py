@@ -217,9 +217,9 @@ class Events:
         fmt = FORMATS[kind]
         size = fmt["size"]
         rng = random.Random()
-        bots = [b for b in self.sim.bots.values()]
+        bots = [b for b in self.sim.bots.values() if not b.get("human")]      # other real players are never drafted in
         if kind == "pro":
-            top = [b for b in self.sim.standings()[:GM_SIZE] if b["mmr"] >= GM_FLOOR][:32]
+            top = [b for b in self.sim.standings()[:GM_SIZE] if b["mmr"] >= GM_FLOOR and not b.get("human")][:32]
             if len(top) < size - 1:
                 raise ValueError("There are not enough Grandmasters yet for a Pro Cup.")
             picks = top[:10] + rng.sample(top[10:], size - 1 - 10) if len(top) > size - 1 else top[:size - 1]

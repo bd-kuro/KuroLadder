@@ -1,7 +1,7 @@
 {
- "version": "1.1.0",
- "notes": "- Shared ladder: play on one ladder with your friends (turn it on in Settings)\n- Friend codes: add each other, see rank, who is online and who they are playing\n- Friends and other real players show on the ladder, with profiles and match history\n- Your private ladder keeps its own save",
+ "version": "1.2.0",
+ "notes": "- Shared ladder: friends sidebar on every page\n- Shared ladder: ranked games against a friend (play a normal custom 1v1; it counts once both apps have seen the replay)\n- Shared ladder: Kuro Cups, Majors and Pro Cups, with one weekly Pro Cup and pro standings shared by everyone\n- New versions now show up within about 15 minutes",
  "file": "update/KuroLadder_update.zip",
- "size": 356089,
- "sha256": "2045911d29f3b7f386e840edeea6fdeac069ef4f99d393cd04a5b73cb756325b"
+ "size": 360621,
+ "sha256": "a13319c48c5f7d6cbe7f722f1f2d221292663c7561d832eae12aac2e58f4c598"
 }

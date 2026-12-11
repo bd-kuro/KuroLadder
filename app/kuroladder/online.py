@@ -7,6 +7,7 @@ replays, stats); the result is sent to the service, which moves your MMR and the
 This has its own save file, separate from your private ladder, so switching back loses nothing."""
 
 import gzip
+import hashlib
 import json
 import os
 import threading
@@ -14,9 +15,14 @@ import time
 import urllib.error
 import urllib.request
 
+from . import events as ev
+from . import replay as replay_mod
 from . import roster
-from .core import (GM_FLOOR, GM_SIZE, MAP_NAMES, PLACEMENTS, VERSION, data_dir, league_label, league_of, season_name)
-from .game import Ladder
+from . import winutil
+from .core import (GM_FLOOR, GM_SIZE, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
+                   season_name)
+from .game import Ladder, post_webhook
+from .sim import Sim
 
 SERVICE = os.environ.get("KL_ONLINE_URL") or "https://kuroladder.bd-enryu.workers.dev"
 MODE_FILE = "mode.json"
@@ -92,7 +98,24 @@ class MirrorSim:
     """Stands where the local simulation stands, but only mirrors what the service says.
     Same names as sim.Sim for everything the pages read."""
 
-    def __init__(self):
+    effective = Sim.effective
+    win_prob = Sim.win_prob
+    duration = Sim.duration
+    race_for = Sim.race_for
+
+    def play(self, a, b, ts, game_map=None, record=False, rated=False):
+        """Decide one tournament game between two bots (never rated: the service owns ratings)."""
+        game_map = game_map or self.rng.choice(MAPS)
+        ra, rb = self.race_for(a), self.race_for(b)
+        p = self.win_prob(a, b, ra, rb, game_map)
+        a_won = self.rng.random() < p
+        w, l = (a, b) if a_won else (b, a)
+        dur, note = self.duration(a, b)
+        return w, l, dict(map=game_map, dur=dur, note=note, p=p, races=(ra, rb))
+
+    def __init__(self, rng=None):
+        import random
+        self.rng = rng or random.Random()
         self.bots = {}              # bots (positive ids) and other humans (negative ids)
         self.sessions = {}          # id -> anything, for everyone who is online
         self.live = []
@@ -218,7 +241,8 @@ class OnlineLadder(Ladder):
 
     # ------------------------------------------------------------------ setup
     def setup_world(self):
-        self.sim = MirrorSim()
+        self.sim = MirrorSim(self.rng)
+        self.pro_cache = (0.0, None)
         acct = self.store.get("net") or {}
         self.net = Net(acct.get("token"))
         self.sim.me_id = -int(acct["id"]) if acct.get("id") else None
@@ -255,7 +279,7 @@ class OnlineLadder(Ladder):
                 except NetError as e:
                     raise ValueError(str(e))
                 me = r["me"]
-                self.store.set("net", dict(token=r["token"], id=me["id"], code=me["code"], name=me["name"]))
+                self.store.set("net", dict(token=r["token"], id=me["id"], code=me["code"], name=me["name"], joined=time.time()))
                 self.net.token = r["token"]
                 self.sim.me_id = -int(me["id"])
                 p.update(name=me["name"], race=race, start_league=league, onboarded=True)
@@ -414,7 +438,7 @@ class OnlineLadder(Ladder):
                 activity="" if human or not b else ("Plays a lot" if b["activity"] > 9 else "Plays most days" if b["activity"] > 3 else "Plays now and then"),
                 fav_map="" if human or not b else MAP_NAMES.get(b["fav_map"], b["fav_map"]), met=met,
                 league_name=(league_label(base["mmr"], out["league"] == "grandmaster") if ranked else "Unranked"),
-                total=len(self.sim.standings()) + 1, human=human)
+                total=len(self.sim.standings()) + 1, human=human, trophies=(rec.get("trophies") or {}) if human else {})
             if human:
                 st = who.get("status") or {}
                 if st.get("s") == "playing" and time.time() - (who.get("last_seen") or 0) < 200:
@@ -503,8 +527,6 @@ class OnlineLadder(Ladder):
         return super().roll_race(b)
 
     def find_match(self, mode="ranked", race=None, opts=None):
-        if mode == "event":
-            raise ValueError("Tournaments are not on the shared ladder yet.")
         if opts and opts.get("bot_id") and int(opts["bot_id"]) < 0:
             raise ValueError("That is a real player. Ranked games against friends are coming to the shared ladder.")
         self.queued = None
@@ -625,26 +647,201 @@ class OnlineLadder(Ladder):
         self.sync(force=True)
         return r
 
-    # ------------------------------------------------------------------ not on the shared ladder (yet)
-    def scan_friend_replays(self, force=False, limit=400):
-        """Replay-based friend games rate MMR on this PC only, which the shared ladder would
-        overwrite. They stay a private-ladder feature until friend games go through the service."""
+    # ------------------------------------------------------------------ ranked games against friends
+    def my_toons(self):
+        """Account handles StarCraft II uses for this PC's replay folders (e.g. 1-S2-1-1234567)."""
+        out = set()
+        root = os.path.join(winutil.sc2_user_dir(), "Accounts")
+        try:
+            for acct in os.listdir(root):
+                sub = os.path.join(root, acct)
+                if os.path.isdir(sub):
+                    out.update(d for d in os.listdir(sub) if "-S2-" in d)
+        except Exception:
+            pass
+        return out
+
+    def scan_friend_replays(self, force=False, limit=60):
+        """A custom game against a friend counts for both of you. Each app finds the replay in its
+        own StarCraft II folder and reports it; the service rates it once both reports are in."""
+        acct = self.account()
+        if not acct.get("token"):
+            return self.friends_view() if force else None
+        now = time.time()
+        if not force and now - getattr(self, "_last_fscan", 0) < 45:
+            return None
+        self._last_fscan = now
+        since = max(float(acct.get("joined") or self.player().get("created") or 0), now - 48 * 3600)
+        root = os.path.join(winutil.sc2_user_dir(), "Accounts")
+        files = []
+        try:
+            for dp, _dn, fn in os.walk(root):
+                if os.path.basename(dp).lower() != "multiplayer":
+                    continue
+                for f in fn:
+                    if f.lower().endswith(".sc2replay"):
+                        full = os.path.join(dp, f)
+                        try:
+                            m = os.path.getmtime(full)
+                            if m >= since:
+                                files.append((m, full))
+                        except OSError:
+                            pass
+        except Exception:
+            pass
+        seen = {r["path"]: r["mtime"] for r in self.store.q("SELECT path, mtime FROM seen_replays")}
+        waiting = self.store.get("fg_wait") or []
+        toons = self.my_toons()
+        my_name = (self.player().get("name") or "").lower()
+        for mtime, path in sorted((m, f) for m, f in files if seen.get(f) != m)[:limit]:
+            if now - mtime < 6:
+                continue                     # still being written
+            item = None
+            try:
+                item = self.read_friend_replay(path, mtime, toons, my_name)
+            except Exception:
+                item = None
+            self.store.run("INSERT OR REPLACE INTO seen_replays (path, mtime, used) VALUES (?,?,?)", (path, mtime, 1 if item else 0))
+            if item:
+                waiting.append(item)
+        keep = []
+        for item in waiting:
+            if now - item["mtime"] > 48 * 3600:
+                continue
+            try:
+                r = self.net.call("/friend_game", item["body"], timeout=10)
+            except NetError:
+                keep.append(item)
+                continue
+            if r.get("status") in ("waiting", "not_friends"):
+                keep.append(item)
+            elif r.get("status") == "rated" and not item.get("recorded"):
+                try:
+                    self.record_friend_game(item, r)
+                except Exception:
+                    pass
+        self.store.set("fg_wait", keep)
+        self.store.set("friend_scan", dict(ts=now, replays=len(files), waiting=len(keep)))
         return self.friends_view() if force else None
+
+    def read_friend_replay(self, path, mtime, toons, my_name):
+        """A replay of a finished 1v1 between two people, one of whom is me -> what to report. Else None."""
+        info = replay_mod.peek(path)
+        if not info or len(info["players"]) != 2 or info["duration"] < 60 or not info.get("seed"):
+            return None
+        a, b = info["players"]
+        if not (a["human"] and b["human"]) or {a["result"], b["result"]} != {"win", "loss"}:
+            return None
+        folder = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))     # .../<handle>/Replays/Multiplayer/x
+        mine = [i for i, pl in enumerate(info["players"]) if pl["toon"] and (pl["toon"] == folder or pl["toon"] in toons)]
+        if len(mine) != 1:
+            mine = [i for i, pl in enumerate(info["players"]) if pl["name"].lower() == my_name]
+        if len(mine) != 1:
+            return None
+        me_i = mine[0]
+        me, opp = info["players"][me_i], info["players"][1 - me_i]
+        norm = lambda r: {"terr": "terran", "zerg": "zerg", "prot": "protoss"}.get(str(r).lower()[:4], str(r).lower())
+        ident = "|".join([str(info["seed"])] + sorted(pl["toon"] or pl["name"].lower() for pl in info["players"]))
+        body = dict(key=hashlib.sha256(ident.encode("utf-8")).hexdigest()[:40], outcome=me["result"], duration=info["duration"],
+                    map=info["map"], my_race=norm(me["race"]), opp_race=norm(opp["race"]), opp_name=opp["name"])
+        return dict(path=path, mtime=mtime, me_i=me_i, body=body, opp_name=opp["name"], map=info["map"], duration=info["duration"])
+
+    def record_friend_game(self, item, r):
+        """The service rated a friend game: put it in my match history with a score screen."""
+        with self.lock:
+            p = self.player()
+            before = float(r.get("before") or p["mmr"])
+            self.apply_result(p, r)
+            self.save_player(p)
+            opp = r.get("opp") or {}
+            won = bool(r.get("won"))
+            c = dict(race=item["body"]["my_race"], bot_race=item["body"]["opp_race"], map=item["map"],
+                     card=dict(name=opp.get("name") or item["opp_name"]), level=None)
+            res = dict(duration=item["duration"], replay=item["path"], human={}, bot={}, reason="")
+            try:
+                score = self.build_score(c, res, p, None, me_idx=item["me_i"])
+            except Exception:
+                score = {}
+            rank_after = self.sim.rank_of(p["mmr"]) if p.get("ranked") else None
+            gm = bool(rank_after and rank_after <= GM_SIZE and p["mmr"] >= GM_FLOOR)
+            delta = float(r.get("delta") or 0)
+            placement = 1 if r.get("placement") else 0
+            score["rating"] = dict(before=round(before), after=round(p["mmr"]), delta=round(delta, 1), friend=True, rated=True,
+                                   placement=bool(placement), placements_left=p.get("placements_left", 0), ranked=p.get("ranked", False),
+                                   league=league_label(p["mmr"], gm) if p.get("ranked") else None,
+                                   league_before=league_label(before) if p.get("ranked") and not placement else None, rank=rank_after,
+                                   friend_before=round(opp.get("before") or 0), friend_after=round(opp.get("after") or 0))
+            self.store.run(
+                "INSERT INTO matches (ts,season,kind,event_id,opp_id,opp_name,opp_race,opp_mmr,opp_style,my_race,map,outcome,reason,"
+                "mmr_before,mmr_after,delta,placement,duration,replay,stats) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (item["mtime"], season_bounds(item["mtime"])[0], "friend", None, int(opp.get("id") or 0), c["card"]["name"], c["bot_race"],
+                 opp.get("before"), "", c["race"], item["map"], "win" if won else "loss", "", before, p["mmr"], delta, placement,
+                 item["duration"], item["path"], json.dumps(score)))
+            self.last_roster = 0
+            if time.time() - item["mtime"] < 3600:
+                where = (f"{'+' if delta >= 0 else ''}{round(delta)} MMR → {round(p['mmr'])} ({score['rating']['league']})"
+                         if p.get("ranked") and not placement else f"placement {PLACEMENTS - p.get('placements_left', 0)}/{PLACEMENTS}")
+                post_webhook(self.settings().get("discord_webhook", ""),
+                             f"**{p['name']}** {'beat' if won else 'lost to'} **{c['card']['name']}** (friend game) on {item['map']} in "
+                             f"{fmt_time(item['duration'])} · {where}")
+
+    def friends_view(self):
+        out = super().friends_view()
+        out["waiting"] = [dict(opp=i["opp_name"], map=i["map"], ts=i["mtime"]) for i in (self.store.get("fg_wait") or [])]
+        return out
 
     def add_friend(self, name, league="unsure"):
         raise ValueError("On the shared ladder, add friends with their friend code.")
 
-    def event_brief(self):
-        return None
+    # ------------------------------------------------------------------ tournaments and the pro circuit
+    def pro_data(self):
+        at, data = self.pro_cache
+        if data is None or time.time() - at > 300:
+            try:
+                data = self.net.call("/pro", timeout=10)
+                self.pro_cache = (time.time(), data)
+            except NetError:
+                data = data or dict(season="", events=[], standings=[])
+        return data
 
     def events_view(self):
+        pro = self.pro_data()
         with self.lock:
             p = self.player()
-            return dict(active=None, list=[], can_pro=False, ranked=bool(p.get("ranked")), pro=[], gm_cut=round(self.sim.gm_cut()),
-                        trophies=p.get("trophies", {}), shared=True)
+            pv = self.player_view()
+            me = self.sim.me_id
+            standings = [dict(r, pid=0 if r["pid"] == me else r["pid"]) for r in pro.get("standings") or []]
+            mine = self.events.list(40)
+            shared = [dict(id=-int(e["id"]), kind="pro", name=e["name"], created=e["ts"], finished=e["ts"], status="finished",
+                           season=pro.get("season"), champion=e["champion"], champion_pid=e["champion_pid"], player=False, player_place=None)
+                      for e in pro.get("events") or []]
+            rows = sorted(mine + shared, key=lambda e: -(e.get("created") or 0))[:40]
+            return dict(active=self.event_brief(), list=rows, can_pro=bool(pv.get("gm")), ranked=bool(p.get("ranked")),
+                        pro=standings[:20], gm_cut=round(self.sim.gm_cut()), trophies=p.get("trophies", {}), shared=True)
 
-    def start_event(self, kind):
-        raise ValueError("Tournaments are not on the shared ladder yet. Switch to your private ladder in Settings to play them.")
-
-    def leave_event(self):
+    def event_view(self, eid):
+        eid = int(eid)
+        if eid >= 0:
+            return super().event_view(eid)
+        for e in self.pro_data().get("events") or []:
+            if int(e["id"]) == -eid:
+                st = e["state"]
+                return dict(id=eid, name=e["name"], kind="pro", status="finished", created=e["ts"], finished=e["ts"], rounds=st["rounds"],
+                            bo=st["bo"], entrants=st["entrants"], bracket=st["bracket"], champion=st["champion"], player=None,
+                            player_place=None)
         return None
+
+    def finish_event(self, eid, st, p):
+        """Tell the service where I finished, so the trophy shows on my profile for everyone and a
+        Pro Cup Open counts toward the shared pro standings."""
+        fresh = not st.get("awarded")
+        out = super().finish_event(eid, st, p)
+        if out and fresh:
+            e = self.events.get(eid) or {}
+            kind = {"pro_player": "pro"}.get(e.get("kind"), e.get("kind"))
+            try:
+                self.net.call("/trophy", dict(kind=kind, place=out["place"], event=out["name"]), timeout=8)
+                self.pro_cache = (0.0, None)
+            except NetError:
+                pass
+        return out

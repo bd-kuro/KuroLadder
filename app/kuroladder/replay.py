@@ -80,12 +80,26 @@ def peek(path):
         except Exception:
             proto = versions.latest()
         details = proto.decode_replay_details(arch.read_file("replay.details"))
+        def toon(p):
+            # the same handle StarCraft II uses for your account folder, e.g. 1-S2-1-1234567
+            t = p.get("m_toon") or {}
+            try:
+                return f"{t['m_region']}-{_dec(t.get('m_programId', b'S2')).strip(chr(0)) or 'S2'}-{t['m_realm']}-{t['m_id']}"
+            except Exception:
+                return ""
         players = [dict(name=_dec(p["m_name"]).split(">")[-1], race=_dec(p["m_race"]),
                         result={1: "win", 2: "loss"}.get(p["m_result"], "unknown"),
-                        human=p.get("m_control") == 2, observer=bool(p.get("m_observe")))
+                        human=p.get("m_control") == 2, observer=bool(p.get("m_observe")), toon=toon(p))
                    for p in details["m_playerList"]]
+        seed = None
+        try:
+            # the game's random seed: identical in both players' copies of the replay, different every game
+            init = proto.decode_replay_initdata(arch.read_file("replay.initData"))
+            seed = int(init["m_syncLobbyState"]["m_gameDescription"]["m_randomValue"])
+        except Exception:
+            seed = None
         return dict(players=[p for p in players if not p["observer"]], duration=round(header["m_elapsedGameLoops"] / 22.4),
-                    map=_dec(details.get("m_title", b"")), time_utc=details.get("m_timeUTC"))
+                    map=_dec(details.get("m_title", b"")), time_utc=details.get("m_timeUTC"), seed=seed)
     except Exception:
         return None
 
