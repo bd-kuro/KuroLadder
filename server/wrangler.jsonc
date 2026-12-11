@@ -1,0 +1,10 @@
+{
+  // KuroLadder shared ladder. Deployed by Cloudflare from this folder on every push.
+  "name": "kuroladder",
+  "main": "src/index.js",
+  "compatibility_date": "2025-11-01",
+  // No database id on purpose: Cloudflare creates the database on the first deploy.
+  "d1_databases": [{ "binding": "DB" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true }
+}
