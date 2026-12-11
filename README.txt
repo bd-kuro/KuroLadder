@@ -41,6 +41,16 @@ THE LADDER
     three days without a game, and drops on a long losing streak or a bad week. Resets never touch it.
   - Tournaments: Kuro Cup (8 players), Kuro Major (16), and Pro Cups for Grandmasters.
 
+PROFILE AND PROGRESS (shared ladder)
+  - XP from every rated game: 100 for playing, 60 for a win, up to 60 for time played, 40 for a
+    placement game, 100 for your first win of the day. One account level, and a level for each race.
+  - 27 achievements. Some unlock a title you can wear under your name (pick it on your Profile page).
+  - The best league you reach in each act is kept as that act's badge.
+  - Trophies are drawn by tournament: Kuro Cup, Kuro Major and Pro Cup each have their own shape,
+    and the metal shows where you finished.
+  - Profile picture: Profile > Add a picture. PNG, JPEG, WebP or GIF. Still pictures are cropped
+    square and shrunk to 256 pixels; a GIF up to 1 MB is kept as it is, so it still moves.
+
 NICE TO KNOW
   - Settings > App window: pick Brave, Chrome or Edge for the app window, and make a desktop
     shortcut with the KuroLadder icon (pin that shortcut, not the open window).

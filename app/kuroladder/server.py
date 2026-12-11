@@ -201,6 +201,8 @@ class Handler(BaseHTTPRequestHandler):
             return L.friends_view()
         if name == "net_friends":
             return L.net_friends_view() if L.online else dict(off=True)
+        if name == "catalog":
+            return L.catalog() if L.online else dict(achievements=[])
         if name == "maps":
             return dict(maps=L.maps_view())
         if name == "browsers":
@@ -273,6 +275,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Paste a webhook link and save it first.")
             post_webhook(url, f"KuroLadder is linked to this channel. **{L.player()['name']}**'s ranked results will show up here.")
             return dict(ok=True)
+        if name == "title":
+            if not L.online:
+                raise ValueError("Titles are part of the shared ladder.")
+            return dict(player=L.set_title(b.get("id")))
+        if name == "avatar":
+            if not L.online:
+                raise ValueError("Profile pictures are part of the shared ladder.")
+            return dict(player=L.set_avatar(b.get("mime"), b.get("data"), bool(b.get("clear"))))
         if name == "event_start":
             return dict(event=L.start_event(b.get("kind")))
         if name == "event_leave":

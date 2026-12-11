@@ -14,7 +14,7 @@ from . import replay as replay_mod
 from . import learn, roster, winutil
 from .core import (START_MMR, GM_SIZE, is_gm, lines_from, set_lines, sr_offset, lines as league_lines, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
-                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act)
+                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act, progress_view)
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
@@ -252,7 +252,8 @@ class Ladder:
                    region=p.get("region") if p.get("region") in REGIONS else "NA",
                    placements_left=p.get("placements_left", 0), placements_total=PLACEMENTS,
                    wins=p["wins"], losses=p["losses"], s_wins=p["s_wins"], s_losses=p["s_losses"],
-                   streak=p["streak"], best_streak=p.get("best_streak", 0), trophies=p.get("trophies", {}))
+                   streak=p["streak"], best_streak=p.get("best_streak", 0), trophies=p.get("trophies", {}),
+                   progress=progress_view(p.get("prog")) if self.online else None, avatar_url=self.avatar_url(None, p.get("avatar")))
         if p.get("ranked"):
             rank = self.sim.rank_of(p["mmr"])
             cut = self.sim.gm_cut()
@@ -265,6 +266,17 @@ class Ladder:
             lo, hi = self.band(p["mmr"], gm, cut)
             out.update(band_lo=round(lo), band_hi=round(hi) if hi else None)
         return out
+
+    def avatar_url(self, pid, ver):
+        """Where a player's profile picture can be fetched (shared ladder only). None when they have none."""
+        return None
+
+    def take_progress(self, rating):
+        """Attach what the last rated game earned (XP, level-ups, achievements) to its result block."""
+        earned = getattr(self, "_progress", None)
+        self._progress = None
+        if earned and rating is not None:
+            rating["progress"] = earned
 
     def band(self, mmr, gm, cut):
         """MMR range of the player's current league tier (for the progress bar)."""
@@ -513,7 +525,8 @@ class Ladder:
                    wins=p["s_wins"], losses=p["s_losses"], streak=p["streak"], online=True, in_game=False,
                    peak=pv.get("peak"), season_peak=pv.get("season_peak"), career_wins=p["wins"], career_losses=p["losses"],
                    joined=self.store.get("season", ""), retired=False, background="That's you", activity="", met=0,
-                   total=len(self.sim.standings()) + 1, trophies=p.get("trophies", {}))
+                   total=len(self.sim.standings()) + 1, trophies=p.get("trophies", {}),
+                   progress=pv.get("progress"), avatar_url=pv.get("avatar_url"))
         rows = self.store.q("SELECT id, ts, kind, opp_id, opp_name, opp_race, opp_mmr, my_race, map, outcome, delta, duration, placement "
                             "FROM matches WHERE outcome IN ('win','loss') ORDER BY ts DESC LIMIT ? OFFSET ?", (per, max(0, int(page)) * per))
         out["history"] = [dict(ts=m["ts"], opp=m["opp_name"], opp_id=m["opp_id"], opp_race=m["opp_race"], my_race=m["my_race"],
@@ -1023,6 +1036,7 @@ class Ladder:
                                    league=league_label(p["mmr"], gm) if p.get("ranked") else None,
                                    league_before=league_label(before) if p.get("ranked") and not placement else None,
                                    rank=rank_after)
+            self.take_progress(score["rating"])
             if self.online and self.store.get("pending_result"):
                 score["rating"]["pending"] = True          # the shared ladder could not be reached; it is sent again shortly
             score["event"] = event_note

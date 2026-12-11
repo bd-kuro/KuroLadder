@@ -18,7 +18,6 @@ from .core import (BOT_MMR_MAX, K_BASE, MAPS, PLACEMENTS, RATING_SCALE, START_MM
 from . import core, roster
 
 BOT_K = 2.3                     # bots take bigger steps than the base (about 50 for an even game, your minimum)
-WIDE_SHARE, WIDE_SPREAD, WIDE_REACH = 0.25, 600.0, 1500.0      # one search in four goes wide (see matchmake)
 SLUMP_FROM, SLUMP_LOSS = 4, 10.0
 RUST_AFTER_DAYS, RUST_PER_NIGHT, RUST_FLOOR = 3, 0.004, 0.85
 STEP = 60                       # matchmaking runs once per simulated minute
@@ -307,24 +306,13 @@ class Sim:
         if len(queue) < 2:
             return 0
         r = self.rng
-        # Most games are between neighbours on the ladder; one search in four goes wide, the way a real
-        # queue does when nobody close is around. Those games are what lets results alone sort the
-        # whole ladder: with only neighbour games MMR takes months to spread out.
-        wide, keys = set(), {}
-        for b in queue:
-            if r.random() < WIDE_SHARE:
-                wide.add(b["id"])
-                keys[b["id"]] = b["mmr"] + r.gauss(0, WIDE_SPREAD)
-            else:
-                keys[b["id"]] = b["mmr"] + r.gauss(0, 40)
-        queue.sort(key=lambda b: keys[b["id"]])
+        queue.sort(key=lambda b: b["mmr"] + r.gauss(0, 40))
         n, i = 0, 0
         while i < len(queue) - 1:
             a, b = queue[i], queue[i + 1]
             waited = ts - min(self.ready[a["id"]], self.ready[b["id"]])
             rematch = a["x"].get("last") == b["id"] or b["x"].get("last") == a["id"]
-            reach = WIDE_REACH if (a["id"] in wide or b["id"] in wide) else 150 + waited * 1.5
-            if abs(a["mmr"] - b["mmr"]) <= reach and not (rematch and waited < 600):
+            if abs(a["mmr"] - b["mmr"]) <= 150 + waited * 1.5 and not (rematch and waited < 600):
                 a["x"]["last"], b["x"]["last"] = b["id"], a["id"]
                 dur, note = self.duration(a, b)
                 game = dict(a=a["id"], b=b["id"], ra=self.race_for(a), rb=self.race_for(b), map=r.choice(MAPS),

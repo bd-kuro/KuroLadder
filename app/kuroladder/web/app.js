@@ -91,7 +91,84 @@ function friendLine(f, extra) {
     <span class="lg-${f.league}">${f.ranked ? esc(f.league_name) + " · " + f.mmr : "Unranked"}</span><span class="t">${what}</span>${extra || ""}</div>`;
 }
 async function sharedFriends() { try { return await api("net_friends"); } catch (e) { return { friends: [], code: null }; } }
-const troBadges = (o) => Object.entries(o || {}).map(([k, v]) => `<span class="badge">${esc(k.replace("cup:", "Kuro Cup ").replace("major:", "Kuro Major ").replace("pro_player:", "Pro Cup ").replace("pro:", "Pro Cup "))} ×${v}</span>`).join(" ");
+/* ---- progress: pictures, trophies, levels, achievements. All drawn here; nothing is borrowed art. */
+const hashStr = (t) => { let h = 2166136261; for (const c of String(t)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } return h; };
+// A picture for anyone who has not uploaded one: a 5x5 mirrored tile pattern made from their name.
+function tileFace(name, size) {
+  const h = hashStr(name), hue = h % 360;
+  let bits = (hashStr(name + "#") ^ (h >>> 13)) & 0x7fff, on = 0;
+  for (let i = 0; i < 15; i++) on += (bits >>> i) & 1;
+  if (on < 5) bits ^= 0x5ab5;                    // never a blank or nearly blank tile
+  let cells = "";
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 3; x++) if ((bits >>> (y * 3 + x)) & 1) {
+    cells += `<rect x="${x}" y="${y}" width="1" height="1"/>${x < 2 ? `<rect x="${4 - x}" y="${y}" width="1" height="1"/>` : ""}`;
+  }
+  return `<svg class="pfp" width="${size}" height="${size}" viewBox="-1 -1 7 7" role="img" aria-label="${esc(name)}"><rect x="-1" y="-1" width="7" height="7" fill="hsl(${hue} 32% 13%)"/><g fill="hsl(${(hue + 40) % 360} 70% 66%)">${cells}</g></svg>`;
+}
+const face = (p, size) => (p.avatar_url ? `<img class="pfp" width="${size}" height="${size}" src="${esc(p.avatar_url)}" alt="" onerror="this.outerHTML=tileFace(this.dataset.n, ${size})" data-n="${esc(p.name)}">` : tileFace(p.name, size));
+// Trophies: the shape says which tournament (Cup, Major, Pro Cup), the metal says where you finished.
+const TROPHY_KIND = { cup: "Kuro Cup", major: "Kuro Major", pro: "Pro Cup", pro_player: "Pro Cup" };
+const TROPHY_METAL = { Champion: ["#f3cd62", "#a9781c"], "Runner-up": ["#cfd6e0", "#77808d"], "Top 4": ["#d18f5e", "#7d4a26"], "Top 8": ["#7f7890", "#463f55"], "Top 16": ["#5d566c", "#37313f"] };
+function trophyArt(kind, place, size) {
+  const [hi, lo] = TROPHY_METAL[place] || TROPHY_METAL["Top 16"], id = "tg" + hashStr(kind + place);
+  const k = kind === "pro_player" ? "pro" : kind;
+  const bowl = k === "cup" ? `<path d="M14 8h20v8a10 10 0 0 1-20 0z"/>`
+    : k === "major" ? `<path d="M12 6h24v9a12 12 0 0 1-24 0z"/><path d="M12 8H6a6 6 0 0 0 7 8M36 8h6a6 6 0 0 1-7 8" fill="none" stroke="url(#${id})" stroke-width="2.4"/>`
+    : `<path d="M11 6h26v8a13 13 0 0 1-26 0z"/><path d="M11 8H5a7 7 0 0 0 8 9M37 8h6a7 7 0 0 1-8 9" fill="none" stroke="url(#${id})" stroke-width="2.4"/><path d="M24 -3l2.2 4.6 5 .6-3.7 3.4 1 5-4.5-2.6-4.5 2.6 1-5L16.8 2.2l5-.6z"/>`;
+  const stem = k === "cup" ? `<rect x="22" y="25" width="4" height="7"/><rect x="16" y="32" width="16" height="4"/>`
+    : k === "major" ? `<rect x="22" y="26" width="4" height="6"/><rect x="15" y="32" width="18" height="3"/><rect x="12" y="35" width="24" height="4"/>`
+    : `<rect x="22" y="26" width="4" height="5"/><rect x="16" y="31" width="16" height="3"/><rect x="13" y="34" width="22" height="3"/><rect x="10" y="37" width="28" height="4"/>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 -5 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hi}"/><stop offset="1" stop-color="${lo}"/></linearGradient></defs><g fill="url(#${id})">${bowl}${stem}</g></svg>`;
+}
+const TROPHY_ORDER = ["pro", "pro_player", "major", "cup"], PLACE_ORDER = ["Champion", "Runner-up", "Top 4", "Top 8", "Top 16"];
+const troBadges = (o) => Object.entries(o || {}).map(([k, v]) => { const [kind, place] = k.split(":"); return [kind, place, v]; })
+  .sort((x, y) => TROPHY_ORDER.indexOf(x[0]) - TROPHY_ORDER.indexOf(y[0]) || PLACE_ORDER.indexOf(x[1]) - PLACE_ORDER.indexOf(y[1]))
+  .map(([kind, place, v]) => `<span class="trophy" title="${esc(TROPHY_KIND[kind] || kind)}: ${esc(place)}">${trophyArt(kind, place, 40)}<span><b>${esc(TROPHY_KIND[kind] || kind)}</b><br><span class="muted">${esc(place)}${v > 1 ? " ×" + v : ""}</span></span></span>`).join("");
+async function catalog() { if (!S.catalog) S.catalog = await api("catalog").catch(() => ({ achievements: [] })); return S.catalog; }
+const titleOf = (cat, prog) => { const a = prog && prog.title && (cat.achievements || []).find((x) => x.id === prog.title); return a ? a.title : ""; };
+const levelBar = (label, lv, cls) => `<div class="lvl ${cls || ""}"><div class="row spread"><span>${label}</span><span class="num"><b>Level ${lv.level}</b> <span class="muted">${lv.level >= 100 ? "max" : lv.into + " / " + lv.need + " XP"}</span></span></div><div class="bar"><i style="width:${lv.level >= 100 ? 100 : (100 * lv.into / lv.need).toFixed(1)}%"></i></div></div>`;
+function progressPanels(p, cat, mine) {
+  const g = p.progress; if (!g) return "";
+  const got = g.achievements || {}, list = cat.achievements || [];
+  const ach = list.map((a) => `<div class="ach ${got[a.id] ? "got" : ""}" title="${got[a.id] ? "Unlocked " + new Date(got[a.id] * 1000).toLocaleDateString() : "Locked"}"><b>${esc(a.name)}</b><span>${esc(a.desc)}</span>${a.title ? `<em>Title: ${esc(a.title)}</em>` : ""}</div>`).join("");
+  const n = list.filter((a) => got[a.id]).length;
+  const titles = list.filter((a) => a.title && got[a.id]);
+  const pick = mine ? `<div class="row gap6 wrap mt8"><label class="small muted" for="titlesel">Title</label><select id="titlesel" class="sel"><option value="">None</option>${titles.map((a) => `<option value="${a.id}" ${g.title === a.id ? "selected" : ""}>${esc(a.title)}</option>`).join("")}</select>${titles.length ? "" : '<span class="small muted">Unlock achievements to earn titles.</span>'}</div>` : "";
+  const acts = Object.entries(g.acts || {}).sort().map(([k, v]) => `<span class="actbadge lg-${esc(v.league)}" title="Best league in ${esc(k)}: ${v.mmr} MMR">${emblem(v.league, 1, 34)}<span>${esc(k)}</span></span>`).join("");
+  return `<div class="grid g2 mb"><div class="panel"><h2>Levels</h2>${levelBar("Account", g.account, "main")}
+      ${levelBar(raceChip("terran") + " Terran", g.races.terran)}${levelBar(raceChip("zerg") + " Zerg", g.races.zerg)}${levelBar(raceChip("protoss") + " Protoss", g.races.protoss)}
+      <p class="small muted" style="margin:10px 0 0">XP comes from rated games: 100 for playing, 60 for a win, up to 60 for time played, 40 for a placement game, 100 for your first win of the day.</p>${pick}
+      ${acts ? `<h3 class="mt">Best league each act</h3><div class="row gap6 wrap">${acts}</div>` : ""}</div>
+    <div class="panel"><h2>Achievements <span class="muted small">${n} of ${list.length}</span></h2><div class="achs">${ach || '<div class="empty">Nothing to show yet.</div>'}</div></div></div>`;
+}
+function earnedPanel(e, cat) {
+  if (!e) return "";
+  const names = (e.achievements || []).map((id) => (cat.achievements || []).find((a) => a.id === id)).filter(Boolean);
+  return `<div class="panel mb earned"><div class="row spread wrap"><h2 style="margin:0">+${e.xp} XP</h2><span class="muted small">${e.parts.map(([k, v]) => `${esc(k)} ${v}`).join(" · ")}</span></div>
+    ${e.level > e.level_before ? `<p class="up">Account level ${e.level_before} to ${e.level}</p>` : ""}${e.race_level > e.race_level_before ? `<p class="up">${cap(e.race)} level ${e.race_level_before} to ${e.race_level}</p>` : ""}
+    ${names.map((a) => `<p class="up">Achievement: <b>${esc(a.name)}</b> <span class="muted">${esc(a.desc)}</span>${a.title ? ` You can now wear the title <b>${esc(a.title)}</b>.` : ""}</p>`).join("")}</div>`;
+}
+// Pictures: a still image is cropped square and shrunk to 256 pixels; a GIF is sent as it is so it keeps moving.
+function readPicture(file) {
+  return new Promise((resolve, reject) => {
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) return reject(new Error("Use a PNG, JPEG, WebP or GIF picture."));
+    const rd = new FileReader();
+    rd.onerror = () => reject(new Error("That file could not be read."));
+    if (file.type === "image/gif") {
+      if (file.size > 1000000) return reject(new Error("That GIF is over 1 MB. Pick a smaller one."));
+      rd.onload = () => resolve({ mime: "image/gif", data: String(rd.result).split(",")[1] });
+      return rd.readAsDataURL(file);
+    }
+    rd.onload = () => { const img = new Image();
+      img.onerror = () => reject(new Error("That picture could not be opened."));
+      img.onload = () => { const c = document.createElement("canvas"); c.width = c.height = 256; const side = Math.min(img.width, img.height);
+        c.getContext("2d").drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
+        let url = c.toDataURL("image/webp", 0.86); if (!url.startsWith("data:image/webp")) url = c.toDataURL("image/jpeg", 0.88);
+        resolve({ mime: url.slice(5, url.indexOf(";")), data: url.split(",")[1] }); };
+      img.src = String(rd.result); };
+    rd.readAsDataURL(file);
+  });
+}
 // The friends bar on the right of every page while you are on the shared ladder.
 async function drawFbar() {
   const sh = (S.state && S.state.shared) || {};
@@ -394,6 +471,7 @@ async function pageMatch(id, chkOverride) {
   $("#page").innerHTML = `${reviewNote}<div class="result"><div class="word ${m.outcome}">${word}</div>${ratingLine}
       <div style="margin-left:auto" class="right"><div>${raceChip(m.my_race)} <span class="dim">vs</span> ${raceChip(m.opp_race)} <span class="link" onclick="go('${m.kind === "friend" ? "friends" : "profile/" + m.opp_id}')">${esc(m.opp_name)}</span></div><div class="muted small">${esc(m.map_name)}, ${fmtDur(m.duration)}, ${dateStr(m.ts)}</div></div></div>
     ${why ? `<p class="muted">${why}</p>` : ""}
+    ${earnedPanel(rt.progress, await catalog())}
     <div class="row mb wrap"><button class="btn red" id="again">Next match</button><button class="btn" id="showrep" ${m.has_replay ? "" : "disabled"}>Show the replay file</button><button class="btn ghost" id="tg">${S.showGraph ? "Hide" : "Show"} supply graph</button>${oi.style_name ? `<span class="muted small">Opponent's style: <b>${esc(oi.style_name)}</b>${oi.cheese ? ", opened with " + esc(oi.cheese.replace("_", " ")) : ""}</span>` : ""}</div>
     <div class="panel mb" style="overflow-x:auto">${table}${S.showGraph && s.graph ? `<div class="mt">${gameChart(s.graph)}</div>` : ""}</div>
     <div class="tiles mb">${tiles}</div>
@@ -424,19 +502,21 @@ async function pageStats() {
     ${row("Army killed for each 1 lost", "trade", n1)}${row("Game length", "avg_len", tm)}</tbody></table>`;
   const split = (obj, labelFn) => `<table><thead><tr><th></th><th class="r">Games</th><th class="r">W–L</th><th class="r">Win rate</th></tr></thead><tbody>${Object.entries(obj).map(([k, v]) => `<tr><td>${labelFn(k)}</td><td class="r num">${v.games || 0}</td><td class="r num">${v.games ? v.wins + "–" + v.losses : "–"}</td><td class="r num">${v.games ? v.winrate + "%" : "–"}</td></tr>`).join("")}</tbody></table>`;
   const seasons = d.seasons.length ? `<table><thead><tr><th>Act</th><th>Finished</th><th class="r">MMR</th><th class="r">Rank</th><th class="r">W–L</th></tr></thead><tbody>${d.seasons.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.league ? esc(s.league) : '<span class="muted">Unranked</span>'}</td><td class="r num">${s.mmr || "–"}</td><td class="r num">${s.rank || "–"}</td><td class="r num">${s.wins != null ? s.wins + "–" + s.losses : "–"}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Finished seasons are listed here.</div>`;
-  const tro = Object.entries(d.trophies || {}).map(([k, v]) => `<span class="badge">${esc(k.replace("cup:", "Kuro Cup ").replace("major:", "Kuro Major ").replace("pro_player:", "Pro Cup "))} ×${v}</span>`).join(" ");
+  const tro = troBadges(d.trophies);
   $("#page").innerHTML = `<h1>Stats</h1><p class="sub">Peak ${d.peak || "–"} MMR. Best win streak ${d.best_streak}, worst losing streak ${d.worst_streak}.</p>
     <div class="panel mb"><h2>MMR over time</h2>${mmrChart(d.graph.filter((g) => !g.placement))}</div>
     <div class="grid g2"><div class="panel"><h2>Averages</h2>${avg}</div>
       <div class="grid" style="align-content:start"><div class="panel"><h2>By opponent race</h2>${split(d.by_race, (k) => raceChip(k) + " " + cap(k))}</div>
       <div class="panel"><h2>By map</h2>${split(d.by_map, esc)}</div></div></div>
     <div class="grid g2e mt"><div class="panel"><h2>By game length</h2>${split(Object.fromEntries(d.length_buckets.map((b) => [b.label, b])), esc)}</div>
-      <div class="panel"><h2>Past acts</h2>${seasons}${tro ? `<h3 class="mt">Trophies</h3><div class="row wrap gap6">${tro}</div>` : ""}</div></div>`;
+      <div class="panel"><h2>Past acts</h2>${seasons}${tro ? `<h3 class="mt">Trophies</h3><div class="row wrap" style="gap:14px">${tro}</div>` : ""}</div></div>`;
 }
 
 /* ---------------------------------------------------------------- profile (same page for bots and you) */
 async function pageProfile(id, page) {
   const p = await api(`profile?id=${+id || 0}&page=${page || 0}`);
+  const cat = await catalog(), wears = titleOf(cat, p.progress);
+  const picTools = p.is_player && p.progress ? `<div class="row gap6 mt8"><button class="btn" id="picbtn">${p.avatar_url ? "Change picture" : "Add a picture"}</button>${p.avatar_url ? '<button class="btn ghost" id="picdel">Remove</button>' : ""}<input type="file" id="picfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></div>` : "";
   const rec = (o) => Object.entries(o || {}).map(([k, v]) => `<tr><td>${k.length === 1 ? raceChip({ T: "terran", Z: "zerg", P: "protoss" }[k]) + " vs " + { T: "Terran", Z: "Zerg", P: "Protoss" }[k] : esc(k)}</td><td class="r num">${v[0]}–${v[1]}</td><td class="r num">${pct(v[0], v[1])}</td></tr>`).join("") || `<tr><td class="muted">No games yet</td></tr>`;
   const hist = p.history.map((h) => `<tr class="click" onclick="${h.match_id ? `go('match/${h.match_id}')` : `go('profile/${h.opp_id}')`}"><td>${h.won ? '<b class="win">WIN</b>' : '<b class="loss">LOSS</b>'}</td><td>${raceChip(h.my_race)} <span class="dim">vs</span> ${raceChip(h.opp_race)} <b>${esc(h.opp)}</b>${h.opp_id === 0 && !p.is_player ? ' <span class="badge red">you</span>' : ""}</td><td class="muted">${esc(h.map)}</td><td class="num muted">${fmtDur(h.dur)}</td><td>${h.note ? `<span class="badge">${esc(h.note)}</span>` : ""}</td><td class="r num ${h.delta > 0 ? "win" : h.delta < 0 ? "loss" : "muted"}">${h.delta == null || !p.ranked ? "–" : signed(h.delta)}</td><td class="r dim small">${ago(h.ts)}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(p.history_total / 25));
@@ -446,18 +526,24 @@ async function pageProfile(id, page) {
     : `<div class="panel"><h2>Scouting report</h2>${p.met ? `<p style="margin:0 0 8px"><b>${esc(p.style_name)}.</b> ${esc(p.style_blurb)}</p><p class="muted small" style="margin:0">${esc(p.manner)}. ${esc(p.quits)}. Favourite map: ${esc(p.fav_map)}.</p>` : `<p class="muted" style="margin:0">You have not played ${esc(p.name)} yet. Their playstyle shows up here after your first game against them.</p>`}
       ${p.h2h_wins + p.h2h_losses ? `<h3 class="mt">You against them: ${p.h2h_wins}–${p.h2h_losses}</h3>${p.h2h.slice(0, 6).map((m) => `<div class="row spread small"><span class="link" onclick="go('match/${m.id}')">${m.outcome === "win" ? '<b class="win">WIN</b>' : m.outcome === "loss" ? '<b class="loss">LOSS</b>' : esc(m.outcome)} on ${esc(m.map_name)}</span><span class="dim">${ago(m.ts)}</span></div>`).join("")}` : ""}
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
-  $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${emblem(p.league, p.tier, 96)}
-      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1><div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
-      <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${Object.keys(p.trophies || {}).length ? `<div class="row gap6 wrap mt8">${troBadges(p.trophies)}</div>` : ""}</div></div>
-    <div class="tiles mb"><div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
+  $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${face(p, 96)}${emblem(p.league, p.tier, 96)}
+      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1>${wears ? `<div class="ptitle">${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
+      <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}${Object.keys(p.trophies || {}).length ? `<div class="row wrap mt8" style="gap:14px">${troBadges(p.trophies)}</div>` : ""}</div></div>
+    <div class="tiles mb">${p.progress ? `<div class="tile"><div class="v num">${p.progress.account.level}</div><div class="k">account level</div></div>` : ""}<div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
       <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div></div>
+    ${progressPanels(p, cat, p.is_player)}
     <div class="grid g2"><div class="panel"><h2>MMR over time</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
       <div class="grid" style="align-content:start">${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
     <div class="panel mt" style="padding:14px 8px 6px"><h2 style="padding:0 12px">Match history <span class="muted small">${p.history_total} games</span></h2>${hist ? `<table><thead><tr><th>Result</th><th>Matchup</th><th>Map</th><th>Length</th><th></th><th class="r">MMR</th><th class="r">When</th></tr></thead><tbody>${hist}</tbody></table>` : `<div class="empty">No games played yet.</div>`}</div>
     <div class="pager"><button class="btn" id="prev" ${p.page <= 0 ? "disabled" : ""}>Newer</button><span class="muted num">Page ${p.page + 1} of ${pages}</span><button class="btn" id="next" ${p.page >= pages - 1 ? "disabled" : ""}>Older</button></div>`;
   $("#prev").onclick = () => pageProfile(id, p.page - 1); $("#next").onclick = () => pageProfile(id, p.page + 1);
   if ($("#challenge")) $("#challenge").onclick = () => queue("unranked", { bot_id: p.id });
+  if ($("#titlesel")) $("#titlesel").onchange = async (e) => { try { await api("title", { id: e.target.value }); toast(e.target.value ? "Title set." : "Title removed."); pageProfile(id, p.page); } catch (err) { toast(err.message); } };
+  if ($("#picbtn")) { $("#picbtn").onclick = () => $("#picfile").click();
+    $("#picfile").onchange = async (e) => { const f = e.target.files[0]; if (!f) return;
+      try { const pic = await readPicture(f); await api("avatar", pic); toast("Picture saved."); pageProfile(id, p.page); } catch (err) { toast(err.message); } }; }
+  if ($("#picdel")) $("#picdel").onclick = async () => { try { await api("avatar", { clear: true }); toast("Picture removed."); pageProfile(id, p.page); } catch (err) { toast(err.message); } };
 }
 
 /* ---------------------------------------------------------------- friends */

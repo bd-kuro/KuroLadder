@@ -242,3 +242,24 @@ tr.me td { background: #8a5cf614; }
 .rtag.r-NA { border-color: #3d5d8f; color: var(--diamond); }
 .rtag.r-EU { border-color: #4c3f78; color: var(--violet2); }
 .rtag.r-KR { border-color: var(--blood); color: var(--red2); }
+
+/* ---- progress: pictures, trophies, levels, achievements */
+.pfp { border: 1px solid var(--line2); background: var(--night); object-fit: cover; flex: none; display: block; image-rendering: auto; }
+svg.pfp { shape-rendering: crispEdges; }
+.ptitle { color: var(--violet2); font-weight: 700; font-size: 13.5px; letter-spacing: 0.3px; margin: -6px 0 8px; }
+.trophy { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.25; }
+.lvl { margin-top: 12px; font-size: 13.5px; }
+.lvl .bar { margin: 6px 0 0; height: 6px; }
+.lvl.main { font-size: 15px; }
+.lvl.main .bar { height: 10px; }
+.sel { background: var(--night); border: 1px solid var(--line2); padding: 5px 10px; }
+.achs { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; max-height: 420px; overflow-y: auto; padding-right: 4px; }
+.ach { border: 1px solid var(--line); background: var(--night); padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; opacity: 0.5; }
+.ach b { font-size: 13.5px; }
+.ach span { font-size: 12px; color: var(--mute); }
+.ach em { font-style: normal; font-size: 11.5px; color: var(--dim); }
+.ach.got { opacity: 1; border-color: var(--violet); background: linear-gradient(160deg, #1b1430, var(--night) 70%); }
+.ach.got em { color: var(--violet2); }
+.actbadge { display: inline-flex; flex-direction: column; align-items: center; font-size: 11px; color: var(--mute); gap: 2px; }
+.earned { border-color: var(--violet); background: linear-gradient(160deg, #1b1430, var(--panel) 60%); }
+.earned .up { margin: 8px 0 0; }

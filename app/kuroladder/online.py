@@ -20,7 +20,7 @@ from . import replay as replay_mod
 from . import roster
 from . import winutil
 from .core import (is_gm, set_lines, lines as league_lines, START_MMR, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
-                   season_name, REGIONS, hard_act)
+                   season_name, REGIONS, hard_act, progress_view)
 from .game import Ladder, match_summary, post_webhook
 from .sim import Sim
 
@@ -267,6 +267,7 @@ class OnlineLadder(Ladder):
             if k in me:
                 p[k] = me[k]
         p["ranked"] = bool(me.get("ranked"))
+        self.take_extras(p, me)
         self.save_player(p)
         mine = p.get("region")
         if me.get("region") and mine in REGIONS and me["region"] != mine:
@@ -497,7 +498,9 @@ class OnlineLadder(Ladder):
                                                          else "Plays most days" if b["activity"] >= 4 else "Plays now and then"),
                 fav_map="" if human or not b else MAP_NAMES.get(b["fav_map"], b["fav_map"]), met=met,
                 league_name=(league_label(base["mmr"], out["league"] == "grandmaster") if ranked else "Unranked"),
-                total=len(self.sim.standings()) + 1, human=human, trophies=(rec.get("trophies") or {}) if human else {})
+                total=len(self.sim.standings()) + 1, human=human, trophies=(rec.get("trophies") or {}) if human else {},
+                progress=progress_view(rec.get("prog")) if human else None,
+                avatar_url=self.avatar_url(pid, who.get("avatar")) if human else None)
             if human:
                 st = who.get("status") or {}
                 if st.get("s") == "playing" and time.time() - (who.get("last_seen") or 0) < 200:
@@ -645,7 +648,55 @@ class OnlineLadder(Ladder):
             if k in me:
                 p[k] = me[k]
         p["ranked"] = bool(me.get("ranked"))
+        self.take_extras(p, me)
+        self._progress = r.get("progress")
         self.last_roster = 0            # the standings changed: fetch them again soon
+
+    @staticmethod
+    def take_extras(p, me):
+        """Progress (XP, achievements, title) and the profile picture's version live on the service."""
+        rec = me.get("rec")
+        if isinstance(rec, dict) and "prog" in rec:
+            p["prog"] = rec["prog"]
+        if "avatar" in me:
+            p["avatar"] = int(me.get("avatar") or 0)
+
+    def avatar_url(self, pid, ver):
+        if not ver:
+            return None
+        if pid is None:
+            pid = -int(self.account().get("id") or 0)
+        return f"{SERVICE}/avatar?id={int(pid)}&v={int(ver)}" if pid else None
+
+    def catalog(self):
+        """The achievement list (names, descriptions, titles). Fetched once a day and kept."""
+        have = self.store.get("catalog") or {}
+        if have.get("data") and time.time() - have.get("at", 0) < 86400:
+            return have["data"]
+        try:
+            data = self.net.call("/catalog")
+        except NetError:
+            return have.get("data") or dict(achievements=[])
+        self.store.set("catalog", dict(at=time.time(), data=data))
+        return data
+
+    def set_title(self, ach_id):
+        try:
+            r = self.net.call("/me", dict(title=str(ach_id or "")))
+        except NetError as e:
+            raise ValueError(str(e))
+        with self.lock:
+            self.take_me(r.get("me"))
+        return self.player_view()
+
+    def set_avatar(self, mime=None, data=None, clear=False):
+        try:
+            r = self.net.call("/avatar", dict(clear=True) if clear else dict(mime=str(mime or ""), data=str(data or "")), timeout=30)
+        except NetError as e:
+            raise ValueError(str(e))
+        with self.lock:
+            self.take_me(r.get("me"))
+        return self.player_view()
 
     def retry_pending(self):
         pend = self.store.get("pending_result")
@@ -831,6 +882,7 @@ class OnlineLadder(Ladder):
                                    league=league_label(p["mmr"], gm) if p.get("ranked") else None,
                                    league_before=league_label(before) if p.get("ranked") and not placement else None, rank=rank_after,
                                    friend_before=round(opp.get("before") or 0), friend_after=round(opp.get("after") or 0))
+            self.take_progress(score["rating"])
             self.store.run(
                 "INSERT INTO matches (ts,season,kind,event_id,opp_id,opp_name,opp_race,opp_mmr,opp_style,my_race,map,outcome,reason,"
                 "mmr_before,mmr_after,delta,placement,duration,replay,stats) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -899,7 +951,8 @@ class OnlineLadder(Ladder):
             e = self.events.get(eid) or {}
             kind = {"pro_player": "pro"}.get(e.get("kind"), e.get("kind"))
             try:
-                self.net.call("/trophy", dict(kind=kind, place=out["place"], event=out["name"]), timeout=8)
+                tr = self.net.call("/trophy", dict(kind=kind, place=out["place"], event=out["name"]), timeout=8)
+                self.take_me((tr or {}).get("me"))
                 self.pro_cache = (0.0, None)
             except NetError:
                 pass

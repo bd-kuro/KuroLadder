@@ -1,7 +1,7 @@
 {
- "version": "1.5.1",
- "notes": "Bot MMR now moves on results only, the same as yours. Nothing ties it to how well a bot plays.\nLeagues are shares of the ladder instead of fixed MMR numbers: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The lines move with the ladder and are worked out again every hour.\nGrandmaster is the top 50 whatever their MMR, so there are Grandmasters from day one and the bar rises as everyone improves.\nThe weekly Pro Cup between the 16 best bots starts as soon as 300 players are ranked.\nAbout one bot search in four now goes wide, so you will see some lopsided bot games in the live list.",
+ "version": "1.6.0",
+ "notes": "Profiles and progress on the shared ladder.\nXP and levels: every rated game earns XP (100 for playing, 60 for a win, up to 60 for time played, 40 for a placement game, 100 for your first win of the day). One account level and a level for each race.\n27 achievements. Some unlock a title you can wear under your name: pick it on your Profile page.\nA panel after each rated game shows the XP, level-ups and achievements it earned.\nProfile pictures: Profile > Add a picture. PNG, JPEG, WebP or GIF (a GIF up to 1 MB keeps moving). Everyone without one gets a generated tile picture.\nTrophies are drawn by tournament: Kuro Cup, Kuro Major and Pro Cup each have their own shape, and the metal shows where you finished.\nThe best league you reach in each act is kept as a badge.\nBots are matched with neighbours only again. The wide searches from 1.5.1 turned out not to be needed.",
  "file": "update/KuroLadder_update.zip",
- "size": 409100,
- "sha256": "507d275267e76e8ecbe7879263dcd97e9a2f2e071cdf18433ff38ff36bb6d15f"
+ "size": 414318,
+ "sha256": "8e2442c5ee63b843ccfe1172d2baf6f7e288dba1dd7c933ad085f2414063c984"
 }

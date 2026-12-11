@@ -40,7 +40,7 @@ const SIM_FIELDS = "id,name,race,style,gg,tilt,skill,mmr,peak,season_peak,wins,l
 const PUBLIC_BOT = "id,name,clan,country,race,style,manner,gg,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak," +
   "last_played,joined,bg,arc,rec,state," + BOT_REGION + " AS region";
 const PUBLIC_PLAYER = "id,name,race,country,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak,best_streak," +
-  "placements_left,ranked,created,last_seen,status,rec,region";      // never the webhook
+  "placements_left,ranked,created,last_seen,status,rec,region,avatar";      // never the webhook
 
 // ------------------------------------------------------------------ small helpers
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -232,7 +232,9 @@ const SCHEMA = [
     losses INTEGER DEFAULT 0, s_wins INTEGER DEFAULT 0, s_losses INTEGER DEFAULT 0, streak INTEGER DEFAULT 0,
     best_streak INTEGER DEFAULT 0, placements_left INTEGER DEFAULT 5, ranked INTEGER DEFAULT 0, created REAL,
     last_seen REAL DEFAULT 0, status TEXT DEFAULT '{}', last_opps TEXT DEFAULT '[]', rec TEXT DEFAULT '{}',
-    banned INTEGER DEFAULT 0, region TEXT DEFAULT 'NA', webhook TEXT DEFAULT '')`,
+    banned INTEGER DEFAULT 0, region TEXT DEFAULT 'NA', webhook TEXT DEFAULT '', avatar INTEGER DEFAULT 0)`,
+  // a player's profile picture: whatever they uploaded, kept as it was sent (base64). players.avatar is its version, 0 = none
+  "CREATE TABLE IF NOT EXISTS avatars (player_id INTEGER PRIMARY KEY, mime TEXT, data TEXT, updated REAL)",
   // a / b: bot id, or minus the player id for a human
   `CREATE TABLE IF NOT EXISTS games (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, a INTEGER, b INTEGER, winner INTEGER, map TEXT, dur INTEGER,
@@ -248,7 +250,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
   "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
 ];
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -346,6 +348,10 @@ async function upgrade(env, from, now) {
     const cols = await all(env, "SELECT name FROM pragma_table_info('players')");
     if (!cols.some((c) => c.name === "webhook")) stmts.push(run(env, "ALTER TABLE players ADD COLUMN webhook TEXT DEFAULT ''"));
   }
+  if (from >= 1 && from < 7) {
+    const cols = await all(env, "SELECT name FROM pragma_table_info('players')");
+    if (!cols.some((c) => c.name === "avatar")) stmts.push(run(env, "ALTER TABLE players ADD COLUMN avatar INTEGER DEFAULT 0"));
+  }
   await batch(env, stmts);
   if (from >= 3 && from < 5) await batch(env, fullReset(env, Math.floor(now / STEP) * STEP));
   if (from === 5) await batch(env, voidGame2062(env));
@@ -440,8 +446,11 @@ function practice(b, won) {
   if (!won && b.streak <= -SLUMP_FROM) b.skill = Math.max(900, b.skill - SLUMP_LOSS * (b.tilt || 0));
 }
 const SLUMP_FROM = 4, SLUMP_LOSS = 10;
-const WIDE_SHARE = 0.25, WIDE_SPREAD = 600, WIDE_REACH = 1500;
-const BOT_K = 2.3;              // bots take bigger steps than the base (about 50 for an even game, your minimum)
+// Bots take bigger steps than the base: about 50 for an even game, the same as your minimum. With the
+// base step, neighbour-only games took months to spread the ladder out (MMR gaps were half the real
+// gaps after five weeks); with this one they match within a week or two. Tested with and without
+// occasional wide searches: the wide games made no difference, so bots are matched with neighbours only.
+const BOT_K = 2.3;
 // rust: after three days without a game a bot loses 0.4% of its skill a night, down to 15% off its ceiling
 const RUST_AFTER_DAYS = 3, RUST_PER_NIGHT = 0.004, RUST_FLOOR = 0.85;
 // A bot's MMR change: results only. The plain step, the same size as yours, with no placements,
@@ -605,22 +614,13 @@ async function tick(env, now, maxSteps = 10) {
     const ids = Object.keys(ready).map(Number).filter((i) => ready[i] <= t && sessions[i] !== undefined && !busy.has(i) && !holds.has(i));
     if (ids.length >= 2) {
       await need(ids);
-      // Most games are between neighbours on the ladder. About one search in six goes wide, the way a
-      // real queue does when nobody close is around. Those games are what lets results alone sort
-      // the whole ladder: with only neighbour games the top and the bottom never meet, even at
-      // one remove, and MMR takes months to spread out to match how people play.
-      const wide = new Set();
-      const queue = ids.map((i) => cache.get(i)).filter(Boolean).map((b) => {
-        if (Math.random() < WIDE_SHARE) { wide.add(b.id); return [b.mmr + gauss(0, WIDE_SPREAD), b]; }
-        return [b.mmr + gauss(0, 40), b];
-      }).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+      const queue = ids.map((i) => cache.get(i)).filter(Boolean).map((b) => [b.mmr + gauss(0, 40), b]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
       let i = 0;
       while (i < queue.length - 1) {
         const a = queue[i], b = queue[i + 1];
         const waited = t - Math.min(ready[a.id], ready[b.id]);
         const rematch = a.last_opp === b.id || b.last_opp === a.id;
-        const reach = wide.has(a.id) || wide.has(b.id) ? WIDE_REACH : 150 + waited * 1.5;
-        if (Math.abs(a.mmr - b.mmr) <= reach && !(rematch && waited < 600)) {
+        if (Math.abs(a.mmr - b.mmr) <= 150 + waited * 1.5 && !(rematch && waited < 600)) {
           const [dur, note] = duration(a, b);
           live.push({ a: a.id, b: b.id, ra: raceFor(a), rb: raceFor(b), map: choice(MAPS), start: t, end: t + 20 + dur, dur, note,
             an: a.name, bn: b.name, am: isRanked(a) ? Math.round(a.mmr) : null, bm: isRanked(b) ? Math.round(b.mmr) : null });
@@ -796,6 +796,9 @@ async function trophy(env, p, body, now) {
   const tr = (rec.trophies ||= {});
   tr[`${kind}:${place}`] = (tr[`${kind}:${place}`] || 0) + 1;
   rec.trophy_at = now;
+  p.rec = rec;
+  const freshAch = [];
+  if (place === "Champion") grant(progOf(p), `${kind}_champ`, now, freshAch);
   const stmts = [run(env, "UPDATE players SET rec=? WHERE id=?", JSON.stringify(rec), p.id)];
   if (kind === "pro") {
     const m = await getMeta(env, ["season_key"], now);
@@ -804,7 +807,7 @@ async function trophy(env, p, body, now) {
       p.id, m.season_key, PRO_PLACES[place], place === "Champion" ? 1 : 0));
   }
   await batch(env, stmts);
-  return json({ ok: true, trophies: tr });
+  return json({ ok: true, trophies: tr, achievements: freshAch, me: mine(p) });
 }
 
 // ------------------------------------------------------------------ ranked games between friends
@@ -841,7 +844,7 @@ async function friendGame(env, p, body, now) {
   if (!other) return json({ status: "expired" });
   const claim = await run(env, "UPDATE friend_games SET done=1, p2=? WHERE key=? AND done=0", p.id, key).run();
   if (claim.meta.changes !== 1) return json({ status: "already" });
-  const m = await getMeta(env, ["season_no"], now);
+  const m = await getMeta(env, ["season_no", "season_key"], now);
   const seasonNo = Number(m.season_no) || 0;
   const [w, l] = outcome === "win" ? [p, other] : [other, p];
   const raceOf = (x) => (x.id === other.id ? info.race : info.opp_race) || x.race;
@@ -851,15 +854,17 @@ async function friendGame(env, p, body, now) {
   const dw = humanDelta(w, l.mmr, true, seasonNo);
   const dl = humanDelta(l, w.mmr, false, seasonNo);
   for (const [x, won, delta, opp] of [[w, true, dw, l], [l, false, dl, w]]) {
-    const placement = x.placements_left > 0;
+    const placement = x.placements_left > 0, streakBefore = x.streak;
     x.mmr = Math.max(800, x.mmr + delta);
     bump(x, won, now);
     x.best_streak = Math.max(x.best_streak, x.streak);
     if (placement) { x.placements_left -= 1; if (x.placements_left === 0) { x.ranked = 1; x.season_peak = x.mmr; } }
     if (x.ranked) { x.peak = Math.max(x.peak, x.mmr); x.season_peak = Math.max(x.season_peak, x.mmr); }
     addRecord(x, won, raceOf(opp), info.map);
+    const earned = progress(x, { won, race: raceOf(x), dur: info.dur, placement, friend: true, oppAbove: before[opp.id] - before[x.id], streakBefore,
+      seasonKey: m.season_key }, now);
     result[String(x.id)] = { before: before[x.id], after: x.mmr, delta: x.mmr - before[x.id], placement, placements_left: x.placements_left,
-      ranked: !!x.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] } };
+      ranked: !!x.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] }, progress: earned };
   }
   for (const x of [w, l]) result[String(x.id)].opp.after = (x.id === w.id ? l : w).mmr;
   info.result = result;
@@ -916,7 +921,110 @@ async function auth(env, req) {
 }
 const mine = (p) => ({ id: p.id, code: p.code, name: p.name, race: p.race, mmr: p.mmr, peak: p.peak, season_peak: p.season_peak,
   wins: p.wins, losses: p.losses, s_wins: p.s_wins, s_losses: p.s_losses, streak: p.streak, best_streak: p.best_streak,
-  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, region: p.region || "NA", linked: !!p.webhook, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
+  placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, region: p.region || "NA", linked: !!p.webhook,
+  avatar: p.avatar || 0, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
+
+// ------------------------------------------------------------------ progress: XP, levels, achievements, titles
+// Everything lives in the player's own record (rec.prog), so it costs no extra rows. XP comes from
+// rated games only (ladder games and friend games): 100 for playing, 60 for a win, 4 a minute of game
+// time up to 60, 40 for a placement game and 100 for the first win of the day (UTC). The account
+// level counts all of it; each race has its own level from games played as that race. Level 1 to 2
+// takes 400 XP and every level after takes 100 more than the one before.
+const LEVEL_MAX = 100;
+const levelNeed = (level) => 400 + 100 * (level - 1);
+function levelOf(xp) {
+  let level = 1, left = Math.max(0, Math.floor(xp || 0));
+  while (level < LEVEL_MAX && left >= levelNeed(level)) { left -= levelNeed(level); level += 1; }
+  return { level, into: level >= LEVEL_MAX ? 0 : left, need: levelNeed(level) };
+}
+// An achievement with a title lets you wear that title next to your name.
+const ACHIEVEMENTS = [
+  { id: "first_win", name: "First blood", desc: "Win a rated game.", title: "Rookie" },
+  { id: "placed", name: "On the board", desc: "Finish your placement games." },
+  { id: "wins_10", name: "Ten down", desc: "Win 10 rated games." },
+  { id: "wins_50", name: "Grinder", desc: "Win 50 rated games.", title: "Grinder" },
+  { id: "wins_100", name: "Centurion", desc: "Win 100 rated games.", title: "Centurion" },
+  { id: "wins_250", name: "Ladder rat", desc: "Win 250 rated games.", title: "Ladder Rat" },
+  { id: "games_100", name: "Regular", desc: "Play 100 rated games." },
+  { id: "streak_3", name: "Heating up", desc: "Win 3 in a row." },
+  { id: "streak_5", name: "On fire", desc: "Win 5 in a row.", title: "On Fire" },
+  { id: "streak_8", name: "Unstoppable", desc: "Win 8 in a row.", title: "Unstoppable" },
+  { id: "giant", name: "Giant slayer", desc: "Beat someone rated 300 or more above you.", title: "Giant Slayer" },
+  { id: "comeback", name: "Bounce back", desc: "Win straight after three or more losses in a row.", title: "Comeback Kid" },
+  { id: "quick", name: "Speedrun", desc: "Win a game in under 5 minutes.", title: "Speedrunner" },
+  { id: "marathon", name: "Marathon", desc: "Win a game that lasts 25 minutes or more.", title: "Marathon Runner" },
+  { id: "triple", name: "Triple threat", desc: "Win a rated game as Terran, as Zerg and as Protoss.", title: "Triple Threat" },
+  { id: "friend_win", name: "Friendly fire", desc: "Win a rated game against a friend.", title: "Friendly Fire" },
+  { id: "league_gold", name: "Gold", desc: "Reach Gold." },
+  { id: "league_platinum", name: "Platinum", desc: "Reach Platinum." },
+  { id: "league_diamond", name: "Diamond", desc: "Reach Diamond.", title: "Diamond" },
+  { id: "league_masters", name: "Masters", desc: "Reach Masters.", title: "Master" },
+  { id: "league_grandmaster", name: "Grandmaster", desc: "Reach Grandmaster.", title: "Grandmaster" },
+  { id: "level_10", name: "Seasoned", desc: "Reach account level 10." },
+  { id: "level_25", name: "Veteran", desc: "Reach account level 25.", title: "Veteran" },
+  { id: "level_50", name: "Elder", desc: "Reach account level 50.", title: "Elder" },
+  { id: "cup_champ", name: "Cup champion", desc: "Win a Kuro Cup.", title: "Cup Champion" },
+  { id: "major_champ", name: "Major champion", desc: "Win a Kuro Major.", title: "Major Champion" },
+  { id: "pro_champ", name: "Pro champion", desc: "Win a Pro Cup.", title: "Pro Champion" },
+];
+const ACH = Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]));
+const LEAGUE_KEYS = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"];
+function leagueKey(mmr) {
+  if (GM_N > 0 && GM_CUT != null && mmr >= GM_CUT) return "grandmaster";
+  for (let i = 0; i < 5; i++) if (mmr < LINES[i + 1]) return LEAGUE_KEYS[i];
+  return "masters";
+}
+function progOf(p) {
+  const rec = typeof p.rec === "string" ? (p.rec = safeParse(p.rec)) : (p.rec ||= {});
+  const g = (rec.prog ||= {});
+  g.xp = g.xp || 0; g.rx ||= {}; g.ach ||= {}; g.g = g.g || 0; g.w = g.w || 0; g.rw ||= {}; g.acts ||= {};
+  return g;
+}
+function grant(g, id, now, fresh) { if (ACH[id] && !g.ach[id]) { g.ach[id] = Math.floor(now); if (fresh) fresh.push(id); } }
+// One rated game for one player. ev: { won, race, dur, placement, friend, oppAbove, streakBefore, seasonKey }.
+// Call it after the player's MMR, record and streak have been updated. Returns what this game earned.
+function progress(p, ev, now) {
+  const g = progOf(p);
+  const before = levelOf(g.xp).level, raceBefore = levelOf(g.rx[ev.race] || 0).level;
+  const parts = [["Game played", 100]];
+  if (ev.won) parts.push(["Win", 60]);
+  const mins = Math.min(60, Math.floor(Math.max(0, ev.dur || 0) / 60) * 4);
+  if (mins) parts.push(["Time played", mins]);
+  if (ev.placement) parts.push(["Placement game", 40]);
+  const day = new Date(now * 1000).toISOString().slice(0, 10);
+  if (ev.won && g.day !== day) { g.day = day; parts.push(["First win of the day", 100]); }
+  const xp = parts.reduce((sum, x) => sum + x[1], 0);
+  g.xp += xp; g.g += 1;
+  if (RACES.includes(ev.race)) { g.rx[ev.race] = (g.rx[ev.race] || 0) + xp; if (ev.won) g.rw[ev.race] = (g.rw[ev.race] || 0) + 1; }
+  if (ev.won) g.w += 1;
+  const fresh = [];
+  if (g.w >= 1) grant(g, "first_win", now, fresh);
+  if (p.ranked) grant(g, "placed", now, fresh);
+  for (const n of [10, 50, 100, 250]) if (g.w >= n) grant(g, "wins_" + n, now, fresh);
+  if (g.g >= 100) grant(g, "games_100", now, fresh);
+  for (const n of [3, 5, 8]) if (p.streak >= n) grant(g, "streak_" + n, now, fresh);
+  if (ev.won && ev.oppAbove >= 300) grant(g, "giant", now, fresh);
+  if (ev.won && ev.streakBefore <= -3) grant(g, "comeback", now, fresh);
+  if (ev.won && ev.dur > 0 && ev.dur < 300) grant(g, "quick", now, fresh);
+  if (ev.won && ev.dur >= 1500) grant(g, "marathon", now, fresh);
+  if (RACES.every((r) => g.rw[r] > 0)) grant(g, "triple", now, fresh);
+  if (ev.won && ev.friend) grant(g, "friend_win", now, fresh);
+  let league = null;
+  if (p.ranked) {
+    league = leagueKey(p.mmr);
+    const at = LEAGUE_KEYS.indexOf(league);
+    for (let i = 2; i <= at; i++) grant(g, "league_" + LEAGUE_KEYS[i], now, fresh);
+    // the best league reached in each act is kept as that act's badge
+    const best = g.acts[ev.seasonKey];
+    if (ev.seasonKey && (!best || at > LEAGUE_KEYS.indexOf(best.league) || (best.league === league && p.mmr > best.mmr))) {
+      g.acts[ev.seasonKey] = { league, mmr: Math.round(p.mmr) };
+    }
+  }
+  const after = levelOf(g.xp).level;
+  for (const n of [10, 25, 50]) if (after >= n) grant(g, "level_" + n, now, fresh);
+  return { xp, parts, level_before: before, level: after, race: ev.race, race_level_before: raceBefore,
+    race_level: levelOf(g.rx[ev.race] || 0).level, achievements: fresh, league };
+}
 
 async function register(env, body, now) {
   const name = cleanName(body.name);
@@ -951,7 +1059,7 @@ async function ping(env, p, body, now) {
   if (status !== p.status || now - p.last_seen > 55) writes.push(run(env, "UPDATE players SET status=?1, last_seen=?2 WHERE id=?3", status, now, p.id));
   const reads = [
     run(env, "SELECT value FROM meta WHERE key='world'"),
-    run(env, `SELECT p.id, p.code, p.name, p.race, p.mmr, p.ranked, p.s_wins, p.s_losses, p.streak, p.status, p.last_seen, p.region
+    run(env, `SELECT p.id, p.code, p.name, p.race, p.mmr, p.ranked, p.s_wins, p.s_losses, p.streak, p.status, p.last_seen, p.region, p.avatar
         FROM friends f JOIN players p ON p.id=f.friend_id WHERE f.player_id=?1 AND p.banned=0`, p.id),
     run(env, "SELECT bot_id, created, info FROM holds WHERE player_id=?1", p.id),
   ];
@@ -1020,7 +1128,7 @@ async function result(env, p, body, now, ctx) {
     await batch(env, [release, idle]);
     return json({ counted: false, me: mine(p) });
   }
-  const m = await getMeta(env, ["season_no", "start_mmr", "lines"], now);
+  const m = await getMeta(env, ["season_no", "season_key", "start_mmr", "lines"], now);
   const seasonNo = Number(m.season_no) || 0;
   const b = await first(env, "SELECT * FROM bots WHERE id=?", hold.bot_id);
   if (!b) { await batch(env, [release, idle]); return json({ counted: false, me: mine(p) }); }
@@ -1029,13 +1137,15 @@ async function result(env, p, body, now, ctx) {
   const myRace = RACES.includes(body.my_race) ? body.my_race : (RACES.includes(p.race) ? p.race : "terran");
   const before = p.mmr, bBefore = b.mmr;
   const placement = p.placements_left > 0;
-  const delta = humanDelta(p, est(b), won, seasonNo);
+  const oppEst = est(b), streakBefore = p.streak;
+  const delta = humanDelta(p, oppEst, won, seasonNo);
   p.mmr = Math.max(800, p.mmr + delta);
   bump(p, won, now);
   p.best_streak = Math.max(p.best_streak, p.streak);
   if (placement) { p.placements_left -= 1; if (p.placements_left === 0) { p.ranked = 1; p.season_peak = p.mmr; } }
   if (p.ranked) { p.peak = Math.max(p.peak, p.mmr); p.season_peak = Math.max(p.season_peak, p.mmr); }
   addRecord(p, won, info.bot_race, map);
+  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key }, now);
   const opps = [...safeParse(p.last_opps), b.id].slice(-10);
   // the bot's side of the same game
   b.mmr = clamp(b.mmr + botDelta(b, before, !won, seasonNo), 600, BOT_MMR_MAX);
@@ -1058,7 +1168,7 @@ async function result(env, p, body, now, ctx) {
     run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
   ]);
   return json({ counted: true, before, after: p.mmr, delta, placement, placements_left: p.placements_left, ranked: !!p.ranked,
-    bot: { before: bBefore, after: b.mmr }, me: mine(p) });
+    bot: { before: bBefore, after: b.mmr }, progress: earned, me: mine(p) });
 }
 
 // ------------------------------------------------------------------ Discord
@@ -1135,6 +1245,36 @@ async function profile(env, id) {
   return json({ who, human, games });
 }
 
+// Profile pictures. Anything the player's app sends is allowed: PNG, JPEG, WebP or GIF, up to about
+// 1 MB (the app shrinks still pictures to 256 pixels first; a GIF is kept as it is so it still moves).
+const AVATAR_MAX_CHARS = 1400000;
+const AVATAR_MIME = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+async function avatarSet(env, p, body, now) {
+  if (body.clear) {
+    await batch(env, [run(env, "DELETE FROM avatars WHERE player_id=?", p.id), run(env, "UPDATE players SET avatar=0 WHERE id=?", p.id)]);
+    return json({ ok: true, me: mine({ ...p, avatar: 0 }) });
+  }
+  const mime = String(body.mime || "");
+  const data = String(body.data || "");
+  if (!AVATAR_MIME.includes(mime)) return fail(400, "Use a PNG, JPEG, WebP or GIF picture.");
+  if (data.length < 40 || data.length > AVATAR_MAX_CHARS || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return fail(400, "That picture could not be read, or it is over 1 MB.");
+  const ver = Math.floor(now);
+  await batch(env, [
+    run(env, "INSERT INTO avatars (player_id, mime, data, updated) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(player_id) DO UPDATE SET mime=?2, data=?3, updated=?4", p.id, mime, data, now),
+    run(env, "UPDATE players SET avatar=?1 WHERE id=?2", ver, p.id),
+  ]);
+  return json({ ok: true, me: mine({ ...p, avatar: ver }) });
+}
+async function avatarGet(env, id) {
+  const row = await first(env, "SELECT a.mime, a.data FROM avatars a JOIN players p ON p.id=a.player_id WHERE a.player_id=? AND p.banned=0", Math.abs(id));
+  if (!row) return fail(404, "No picture.");
+  const bin = atob(row.data), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  // the address carries the picture's version, so a copy can be kept for a long time
+  return new Response(bytes, { headers: { "content-type": row.mime, "cache-control": "public, max-age=604800, immutable",
+    "access-control-allow-origin": "*", "x-content-type-options": "nosniff" } });
+}
+
 async function friend(env, p, body, now) {
   const code = String(body.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const other = await first(env, "SELECT id, name FROM players WHERE code=? AND banned=0", code);
@@ -1177,11 +1317,13 @@ export default {
         if (path === "/roster") return await roster(env, now);
         if (path === "/pro") return await proView(env, now);
         if (path === "/profile") return await profile(env, Number(url.searchParams.get("id")) || 0);
+        if (path === "/catalog") return json({ achievements: ACHIEVEMENTS, level_max: LEVEL_MAX, level_base: 400, level_step: 100 });
+        if (path === "/avatar") return await avatarGet(env, Number(url.searchParams.get("id")) || 0);
         return fail(404, "Not found.");
       }
       if (req.method !== "POST") return fail(405, "Use GET or POST.");
       const text = await req.text();
-      if (text.length > 20000) return fail(413, "Too large.");
+      if (text.length > (path === "/avatar" ? AVATAR_MAX_CHARS + 2000 : 20000)) return fail(413, path === "/avatar" ? "That picture is too big. Keep it under 1 MB." : "Too large.");
       let body = {};
       try { body = text ? JSON.parse(text) : {}; } catch { return fail(400, "Bad request."); }
       if (path === "/register") return await register(env, body, now);
@@ -1196,11 +1338,20 @@ export default {
       if (path === "/friend") return await friend(env, p, body, now);
       if (path === "/friend_game") return await friendGame(env, p, body, now);
       if (path === "/trophy") return await trophy(env, p, body, now);
+      if (path === "/avatar") return await avatarSet(env, p, body, now);
       if (path === "/me") {
         const race = ["terran", "zerg", "protoss", "random"].includes(body.race) ? body.race : p.race;
         const region = cleanRegion(body.region) || p.region || "NA";
         const hook = body.webhook === undefined ? (p.webhook || "") : cleanHook(body.webhook);
-        await run(env, "UPDATE players SET race=?, region=?, webhook=? WHERE id=?", race, region, hook, p.id).run();
+        // a title is worn only if the achievement behind it has been earned; "" takes it off
+        const g = progOf(p);
+        if (body.title !== undefined) {
+          const want = String(body.title || "");
+          if (!want) delete g.title;
+          else if (ACH[want] && ACH[want].title && g.ach[want]) g.title = want;
+          else return fail(400, "You have not unlocked that title.");
+        }
+        await run(env, "UPDATE players SET race=?, region=?, webhook=?, rec=? WHERE id=?", race, region, hook, JSON.stringify(p.rec), p.id).run();
         if (region !== p.region) await run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')").run();
         return json({ me: mine({ ...p, race, region, webhook: hook }) });
       }

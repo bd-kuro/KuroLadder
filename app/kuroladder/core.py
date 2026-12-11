@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -184,6 +184,26 @@ def league_of(mmr: float, gm: bool = False):
 def league_label(mmr: float, gm: bool = False) -> str:
     key, tier = league_of(mmr, gm)
     return LEAGUE_NAMES[key] + (f" {tier}" if tier else "")
+
+
+LEVEL_MAX = 100
+
+
+def level_of(xp) -> dict:
+    """Level from XP, the same curve as the shared ladder: 400 XP for level 2, then 100 more each level."""
+    level, left = 1, max(0, int(xp or 0))
+    while level < LEVEL_MAX and left >= 400 + 100 * (level - 1):
+        left -= 400 + 100 * (level - 1)
+        level += 1
+    return dict(level=level, into=0 if level >= LEVEL_MAX else left, need=400 + 100 * (level - 1))
+
+
+def progress_view(prog) -> dict:
+    """What the profile shows of a player's progress record (XP, levels, achievements, title, act badges)."""
+    prog = prog or {}
+    races = {r: level_of((prog.get("rx") or {}).get(r, 0)) for r in ("terran", "zerg", "protoss")}
+    return dict(xp=int(prog.get("xp") or 0), account=level_of(prog.get("xp")), races=races, achievements=prog.get("ach") or {},
+                title=prog.get("title"), acts=prog.get("acts") or {}, games=int(prog.get("g") or 0), wins=int(prog.get("w") or 0))
 
 
 def expected(ra: float, rb: float) -> float:
