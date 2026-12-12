@@ -24,6 +24,7 @@ STEP, SLOT = 60, 900
 SLOTS_PER_DAY = 86400 // SLOT
 MAX_CATCHUP_DAYS = 45
 RUSH_DAYS = 3                 # launch days: everyone plays far more than usual
+BUSY = 2.0                    # everyone sits down to play this much more often than their habits say (a fuller ladder at any hour)
 SKILL_MIN, SKILL_MAX, MMR_MAX = 50.0, 7200.0, 9000.0
 UNLOCK_GAMES = 300.0
 
@@ -153,7 +154,7 @@ class Sim:
             if b["id"] in self.sessions:
                 continue
             mean_games = 1.5 + b["activity"] * 0.25
-            if r.random() < rush * b["activity"] * self.hour_weight(b, ts) / SLOTS_PER_DAY / mean_games:
+            if r.random() < BUSY * rush * b["activity"] * self.hour_weight(b, ts) / SLOTS_PER_DAY / mean_games:
                 games = 1 + int(r.expovariate(1.0 / mean_games))
                 start = ts + r.uniform(0, SLOT)
                 self.sessions[b["id"]] = start + games * r.uniform(2400, 3300)
