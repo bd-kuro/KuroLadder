@@ -252,7 +252,7 @@ const SCHEMA = [
     best_streak INTEGER DEFAULT 0, placements_left INTEGER DEFAULT 5, ranked INTEGER DEFAULT 0, last_played REAL DEFAULT 0,
     PRIMARY KEY (player_id, race))`,
 ];
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -331,6 +331,49 @@ function voidGame2062(env) {
   ];
 }
 
+// One-off (11 Dec 2026): game 6253, KuRo's fifth placement game (a loss to HungryLynx), is called off
+// at his request, and his placements end there: his Terran rating goes back to what it was after four
+// games and counts as placed. The game started minimized and stayed off screen for the first eight
+// seconds (fixed in app 1.8.1). It only acts while the game is still marked as counted, so running it
+// twice changes nothing.
+async function voidGame6253(env) {
+  const g = await first(env, "SELECT * FROM games WHERE id=6253 AND a=-1 AND note='' AND winner=b");
+  if (!g) return;
+  const p = await first(env, "SELECT * FROM players WHERE id=1");
+  const race = g.a_race || "terran";
+  const e = p && await first(env, "SELECT * FROM player_races WHERE player_id=1 AND race=?", race);
+  if (!p || !e || e.losses < 1) return;
+  // the exact rating before the game: it was the peak if nothing has beaten it since, else undo the rounded change
+  const before = Math.abs(e.peak - g.a_mmr) < 0.06 ? e.peak : e.mmr - g.delta;
+  Object.assign(e, { mmr: before, losses: e.losses - 1, s_losses: Math.max(0, e.s_losses - 1), streak: e.streak === -1 ? 2 : e.streak,
+    placements_left: 0, ranked: 1, peak: Math.max(e.peak, before), season_peak: before });
+  const rec = (p.rec = safeParse(p.rec));
+  const drop = (o, k) => { if (o && o[k]) { o[k][1] = Math.max(0, o[k][1] - 1); if (!o[k][0] && !o[k][1]) delete o[k]; } };
+  drop(rec.vs, String(g.b_race || "z")[0].toUpperCase());
+  drop(rec.maps, g.map);
+  // what the game earned goes too (100 for playing, 4 a minute, 40 for a placement game); he is placed, in his real league
+  const pr = progOf(p);
+  const xp = 100 + Math.min(60, Math.floor(Math.max(0, g.dur || 0) / 60) * 4) + 40;
+  pr.xp = Math.max(0, pr.xp - xp); pr.rx[race] = Math.max(0, (pr.rx[race] || 0) - xp); pr.g = Math.max(0, pr.g - 1);
+  const league = leagueKey(before), at = LEAGUE_KEYS.indexOf(league), t = Math.floor(g.ts);
+  pr.ach.placed ||= t;
+  for (let i = 2; i <= at; i++) pr.ach["league_" + LEAGUE_KEYS[i]] ||= t;
+  const key = ((await first(env, "SELECT value FROM meta WHERE key='season_key'")) || {}).value;
+  if (key && pr.acts[key]) Object.assign(pr.acts[key], { league, tier: tierOf(before, league), mmr: Math.round(before), race });
+  p.races = { [race]: e };
+  for (const r of await all(env, "SELECT * FROM player_races WHERE player_id=1 AND race<>?", race)) p.races[r.race] = r;
+  syncMirror(p);
+  await batch(env, [
+    saveEntry(env, 1, e),
+    run(env, `UPDATE players SET mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?, best_streak=?,
+        placements_left=?, ranked=?, rec=? WHERE id=1`,
+      p.mmr, p.peak, p.season_peak, p.wins, p.losses, p.s_wins, p.s_losses, p.streak, p.best_streak, p.placements_left, p.ranked, JSON.stringify(rec)),
+    run(env, "UPDATE bots SET mmr=mmr-?1, wins=max(0, wins-1), s_wins=max(0, s_wins-1) WHERE id=?2", g.b_after - g.b_mmr, g.b),
+    run(env, "UPDATE games SET note='called off', delta=0, winner=0, a_after=a_mmr, b_after=b_mmr WHERE id=6253 AND note=''"),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
+  ]);
+}
+
 async function upgrade(env, from, now) {
   const stmts = SCHEMA.map((x) => env.DB.prepare(x));
   if (from >= 1 && from < 4) {
@@ -364,6 +407,7 @@ async function upgrade(env, from, now) {
       SELECT id, CASE WHEN race IN ('terran','zerg','protoss','random') THEN race ELSE 'terran' END, mmr, peak, season_peak, wins, losses,
       s_wins, s_losses, streak, best_streak, placements_left, ranked, last_seen FROM players`),
     run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')")]);
+  if (from === 8) await voidGame6253(env);
   if (from < 3) {
     const rows = await all(env, "SELECT id, pot, bg FROM bots");
     // Everyone started at 2600 MMR, but the average player here plays like about 2900, so a bot's
