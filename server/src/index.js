@@ -9,10 +9,11 @@
 
 import SEED from "./seed.js";
 import SEED2 from "./seed2.js";
+import SEED3 from "./seed3.js";
 
 const VERSION = 1;
 const STEP = 60, SLOT = 900, SLOTS_PER_DAY = 96, MAX_CATCHUP = 45 * 86400;
-const TARGET_BOTS = 1500, HUMAN_MAX = 7000;      // ladder size; the best a person gets (skill, not MMR: MMR has no cap)
+const TARGET_BOTS = 2000, HUMAN_MAX = 7000;      // ladder size; the best a person gets (skill, not MMR: MMR has no cap)
 const K_BASE = 44, SCALE = 600, PLACEMENTS = 5, KEEP_GAMES = 160000;
 const MAPS = SEED.maps;
 const LEAGUE_GUESS = { bronze: 1500, silver: 2000, gold: 2550, platinum: 3050, diamond: 3700, masters: 4700, unsure: 2600 };
@@ -137,6 +138,7 @@ function humanDelta(p, oppMmr, won, seasonNo, bot = false) {
 // The first day of a season everyone wants their rank back: people play far more than usual.
 // The first hours are the busiest of all (everyone piles in at once).
 const DAY_ONE_BOOST = 3, OPENING_HOURS = 3, OPENING_BOOST = 6;
+const BUSY = 1.6;               // everyone sits down to play this much more often than their habits say (a fuller ladder at any hour)
 // ---- a bot's hidden skill rating: how well it plays right now. MMR is only the visible number and
 // never feeds back into this. Same rules in the app: core.strength.
 //
@@ -254,7 +256,8 @@ const SCHEMA = [
     best_streak INTEGER DEFAULT 0, placements_left INTEGER DEFAULT 5, ranked INTEGER DEFAULT 0, last_played REAL DEFAULT 0,
     PRIMARY KEY (player_id, race))`,
 ];
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
+const SEED3_FIRST = JSON.parse(SEED3.chunks[0])[0][0];      // the first id of the December 12 batch
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -400,7 +403,24 @@ async function upgrade(env, from, now) {
     const cols = await all(env, "SELECT name FROM pragma_table_info('players')");
     if (!cols.some((c) => c.name === "avatar")) stmts.push(run(env, "ALTER TABLE players ADD COLUMN avatar INTEGER DEFAULT 0"));
   }
+  if (from < 10) {
+    // 500 more players (2000 in all). They join like any new account: unranked, at the common starting MMR.
+    const cols = SEED3.cols;
+    const pick = cols.map((_, i) => `json_extract(value,'$[${i}]')`).join(",");
+    for (const chunk of SEED3.chunks) {
+      stmts.push(run(env, `INSERT OR IGNORE INTO bots (${cols.join(",")}) SELECT ${pick} FROM json_each(?1)`, chunk));
+    }
+    stmts.push(run(env, `UPDATE bots SET mmr=coalesce((SELECT CAST(value AS REAL) FROM meta WHERE key='start_mmr'), mmr) WHERE id>=?1 AND wins+losses=0`, SEED3_FIRST));
+    stmts.push(run(env, "UPDATE bots SET joined=(SELECT value FROM meta WHERE key='season_key') WHERE state=0 AND joined=''"));
+    stmts.push(run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"));
+  }
   await batch(env, stmts);
+  if (from >= 3 && from < 10) {
+    // the same playing habits everyone else got in the earlier upgrade (from < 3 below does it for a new database)
+    const rows = await all(env, "SELECT id, pot, bg FROM bots WHERE id>=?1", SEED3_FIRST);
+    await go(run(env, `UPDATE bots SET activity=json_extract(j.value,'$[1]'), tz=json_extract(j.value,'$[2]')
+        FROM json_each(?1) AS j WHERE bots.id=json_extract(j.value,'$[0]')`, JSON.stringify(rows.map((r) => habits(r.id, r.pot, r.bg)))));
+  }
   if (from >= 3 && from < 5) await batch(env, fullReset(env, Math.floor(now / STEP) * STEP));
   if (from === 5) await batch(env, voidGame2062(env));
   // per-race ratings (1.7.0): a player's rating so far becomes the rating of the race on their profile
@@ -655,7 +675,7 @@ async function tick(env, now, maxSteps = 10) {
         alive.add(id);
         if (sessions[id] !== undefined) continue;
         const mean = 2.0 + activity * 0.6;
-        if (Math.random() < (rush * activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
+        if (Math.random() < (BUSY * rush * activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
           const n = 1 + Math.floor(-Math.log(1 - Math.random()) * mean);
           const start = t + uniform(0, SLOT);
           sessions[id] = start + n * uniform(780, 1080);
