@@ -207,6 +207,24 @@ function rankBlock(p) {
   return `<div class="rank">${emblem(p.league, p.tier, 104)}<div style="flex:1"><div class="lname lg-${p.league}">${esc(p.league_name)}</div>
     <div class="mmr num">${p.mmr} MMR <span class="dim" style="font-size:15px">rank ${p.rank} of ${p.total}</span></div>${bar}</div></div>`;
 }
+// Every race has its own rating. One line per race: its league and MMR, how far its placements are, or "new".
+function raceStanding(r) {
+  if (r.ranked) return `<span class="lg-${r.league}">${esc(r.league_name)}</span> <span class="num">${r.mmr}</span>`;
+  if (r.played) return `<span class="muted">placements ${5 - r.placements_left}/5</span>`;
+  return `<span class="dim">new</span>`;
+}
+function raceStrip(rs) {
+  if (!rs || !rs.length) return "";
+  return `<div class="row wrap small mt8" style="gap:14px">${rs.map((r) => `<span${r.active ? ' style="font-weight:600"' : ""}>${raceChip(r.race)} ${raceStanding(r)}</span>`).join("")}</div>
+    <div class="small dim">Each race has its own MMR and placements. Random counts as a race of its own.</div>`;
+}
+function racesPanel(p) {
+  const rs = (p.races || []).filter((r) => r.played || r.ranked);
+  if (!rs.length) return "";
+  return `<div class="panel mb"><h2>Races</h2><table><tbody>${rs.map((r) => `<tr><td>${raceChip(r.race)} ${cap(r.race)}${r.active ? ' <span class="badge">playing as</span>' : ""}</td>
+    <td>${raceStanding(r)}${r.ranked ? ` <span class="muted small">rank ${r.rank}</span>` : ""}</td><td class="r num">${r.s_wins}–${r.s_losses} <span class="dim small">this act</span></td>
+    <td class="r num">${r.wins}–${r.losses} <span class="dim small">all time</span></td></tr>`).join("")}</tbody></table></div>`;
+}
 async function pagePlay() {
   const st = await refreshState(); const p = st.player; const c = st.current;
   if (c && ["found", "launching", "playing"].includes(c.phase)) startFlow(c);
@@ -220,6 +238,7 @@ async function pagePlay() {
   if (c && c.phase === "review") banners += `<div class="banner violet"><span>Your StarCraft II window from the last game is still open, so you can look around. It closes when you start the next game.</span><button class="btn" id="closesc2">Close it now</button>${c.result_id ? `<button class="btn" onclick="go('match/${c.result_id}')">Score screen</button>` : ""}</div>`;
   if (c && c.phase === "done" && c.error) banners += `<div class="banner">${esc(c.error)} <button class="btn" id="dismiss">OK</button></div>`;
   if (st.event && st.event.waiting) banners += `<div class="banner violet"><span><b>${esc(st.event.name)}</b>, ${esc(st.event.round)}: you play <b>${esc(st.event.opponent)}</b>${st.event.bo > 1 ? ` (best of ${st.event.bo}, ${st.event.score[0]}–${st.event.score[1]})` : ""}.</span><button class="btn red" id="playevent">Play this match</button><button class="btn" onclick="go('event/${st.event.id}')">Bracket</button></div>`;
+  S.race = p.race;
   const races = ["terran", "zerg", "protoss", "random"].map((r) => `<button class="${S.race === r ? "on" : ""}" data-race="${r}">${cap(r)}</button>`).join("");
   const modes = `<button class="${S.mode === "ranked" ? "on" : ""}" data-mode="ranked">Ranked</button><button class="${S.mode === "unranked" ? "on" : ""}" data-mode="unranked">Unranked</button>`;
   const custom = S.mode !== "unranked" ? "" : `<div class="row wrap mt" style="align-items:flex-end">
@@ -244,6 +263,7 @@ async function pagePlay() {
         <div class="panel red cut">${rankBlock(p)}${record}</div>
         <div class="panel">
           <div class="row spread wrap"><div class="seg" id="modes">${modes}</div><div class="row gap6"><span class="muted small">Play as</span><div class="seg" id="races">${races}</div></div></div>
+          ${raceStrip(p.races)}
           ${custom}
           <div class="row mt" style="margin-top:24px"><button class="btn red big" id="find">Find match</button>
           <div class="small muted">${S.mode === "ranked" ? (p.ranked ? "Ranked games move your MMR. Your league follows your MMR straight away, up or down." : "Ranked placement game.") : "Practice game."}<br>Opens StarCraft II ${st.settings.display_mode === "windowed" ? "in a " + esc(st.settings.window_size.replace("x", " x ")) + " window" : (st.settings.display_mode === "borderless" ? "in windowed fullscreen" : "in fullscreen (" + esc(st.sc2.display || "your saved settings") + ")")}.</div></div>
@@ -256,7 +276,8 @@ async function pagePlay() {
       </div>
     </div>`;
   for (const [id, k] of [["#crace", "race"], ["#cstyle", "style"], ["#cmap", "map"]]) if ($(id) && S.custom[k]) $(id).value = S.custom[k];
-  $("#races").onclick = (e) => { const r = e.target.dataset.race; if (r) { S.race = r; pagePlay(); } };
+  $("#races").onclick = async (e) => { const r = e.target.dataset.race; if (!r || r === p.race) return;
+    try { await api("me", { race: r }); S.race = r; S.state = null; pagePlay(); } catch (err) { toast(err.message); } };
   $("#modes").onclick = (e) => { const m = e.target.dataset.mode; if (m) { S.mode = m; pagePlay(); } };
   $("#find").onclick = () => {
     let opts = {};
@@ -532,8 +553,8 @@ async function pageProfile(id, page) {
     <div class="tiles mb">${p.progress ? `<div class="tile"><div class="v num">${p.progress.account.level}</div><div class="k">account level</div></div>` : ""}<div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
       <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div></div>
-    ${progressPanels(p, cat, p.is_player)}
-    <div class="grid g2"><div class="panel"><h2>MMR over time</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
+    ${racesPanel(p)}${progressPanels(p, cat, p.is_player)}
+    <div class="grid g2"><div class="panel"><h2>MMR over time${p.is_player && p.races && p.races.length ? ` <span class="muted small">${esc(cap(p.race))}</span>` : ""}</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
       <div class="grid" style="align-content:start">${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
     <div class="panel mt" style="padding:14px 8px 6px"><h2 style="padding:0 12px">Match history <span class="muted small">${p.history_total} games</span></h2>${hist ? `<table><thead><tr><th>Result</th><th>Matchup</th><th>Map</th><th>Length</th><th></th><th class="r">MMR</th><th class="r">When</th></tr></thead><tbody>${hist}</tbody></table>` : `<div class="empty">No games played yet.</div>`}</div>
     <div class="pager"><button class="btn" id="prev" ${p.page <= 0 ? "disabled" : ""}>Newer</button><span class="muted num">Page ${p.page + 1} of ${pages}</span><button class="btn" id="next" ${p.page >= pages - 1 ? "disabled" : ""}>Older</button></div>`;
@@ -643,7 +664,7 @@ async function pageSettings() {
         <button class="btn ${st.shared.on ? "" : "red"}" id="modeswitch">${st.shared.on ? "Switch to my private ladder" : "Switch to the shared ladder"}</button></div></div>
     <div class="grid g2e"><div class="panel"><h2>You</h2>
         <label class="field">Name shown in games<input type="text" id="name" maxlength="16" value="${esc(p.name)}" ${st.shared.on ? 'disabled title="Names are fixed on the shared ladder"' : ""}></label>
-        <label class="field">Default race<select id="race">${["terran", "zerg", "protoss", "random"].map((r) => `<option value="${r}" ${p.race === r ? "selected" : ""}>${cap(r)}</option>`).join("")}</select></label>
+        <label class="field">Race you play as<select id="race">${["terran", "zerg", "protoss", "random"].map((r) => `<option value="${r}" ${p.race === r ? "selected" : ""}>${cap(r)}</option>`).join("")}</select></label>
         <label class="field">Your server<select id="region">${Object.entries(RNAME).map(([k, n]) => `<option value="${k}" ${(p.region || "NA") === k ? "selected" : ""}>${n} (${k})</option>`).join("")}</select></label>
         <button class="btn red" id="save">Save</button>
         <h2 class="mt" style="margin-top:26px">Map pool</h2>

@@ -1,7 +1,7 @@
 {
- "version": "1.6.0",
- "notes": "Profiles and progress on the shared ladder.\nXP and levels: every rated game earns XP (100 for playing, 60 for a win, up to 60 for time played, 40 for a placement game, 100 for your first win of the day). One account level and a level for each race.\n27 achievements. Some unlock a title you can wear under your name: pick it on your Profile page.\nA panel after each rated game shows the XP, level-ups and achievements it earned.\nProfile pictures: Profile > Add a picture. PNG, JPEG, WebP or GIF (a GIF up to 1 MB keeps moving). Everyone without one gets a generated tile picture.\nTrophies are drawn by tournament: Kuro Cup, Kuro Major and Pro Cup each have their own shape, and the metal shows where you finished.\nThe best league you reach in each act is kept as a badge.\nBots are matched with neighbours only again. The wide searches from 1.5.1 turned out not to be needed.",
+ "version": "1.7.0",
+ "notes": "Per-race MMR.\nEvery race now has its own MMR, placements, streak and record: Terran, Zerg, Protoss, and Random as a race of its own. Pick a race under Play as and that race's rating comes to the front.\nThe first time you play a race it starts on the ladder's starting MMR with full-size placement games.\nEach race you finish placements with gets its own row on the ladder. Your profile shows all of them, and the MMR graph follows the race you play.\nYour rating so far stays with the race on your profile. Nothing is reset.\nFriend games count for the race you played, or for Random when you play as Random.",
  "file": "update/KuroLadder_update.zip",
- "size": 414318,
- "sha256": "8e2442c5ee63b843ccfe1172d2baf6f7e288dba1dd7c933ad085f2414063c984"
+ "size": 418980,
+ "sha256": "cf91aaa2ba89cbfe26af1142af11a8694ccc54ae2337a280c01f244ebf5e8b0c"
 }

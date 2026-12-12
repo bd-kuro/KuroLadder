@@ -9,7 +9,7 @@ import threading
 import time
 
 APP_NAME = "KuroLadder"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 # --------------------------------------------------------------------------- leagues
 # Your rank IS your MMR: cross a line and the league changes right away, up or down.
@@ -309,14 +309,15 @@ def strength(b, base: float = None, t: float = None) -> float:
 
 
 def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, season_no: int, placement: bool, streak: int,
-                bot: bool = False) -> float:
+                bot: bool = False, fresh: bool = False) -> float:
     """The MMR change for one rated game. `streak` is the streak before this game (+wins / -losses).
     Bots do not use this at all (see sim.delta): they move by the plain step with no placements,
     minimums or streak bonus, because across a whole ladder of bots each of those stretches the
-    standings until MMR stops meaning skill."""
+    standings until MMR stops meaning skill. `fresh`: a rating that has never been ranked (a race
+    played for the first time) gets full-size placements even in a soft act."""
     surprise = abs((1.0 if won else 0.0) - expected(mmr, opp))       # 0 = as expected, 1 = a huge upset
     if placement:
-        mag = (PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise) * (1.0 if hard_act(season_no) else SOFT_PLACEMENT)
+        mag = (PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise) * (1.0 if hard_act(season_no) or fresh else SOFT_PLACEMENT)
         return mag if won else -mag
     raw = k_factor(games_this_season, False, season_no) * surprise
     if bot:
@@ -331,6 +332,80 @@ def human_delta(mmr: float, opp: float, won: bool, games_this_season: int, seaso
         run = (streak + 1 if streak > 0 else 1) if won else (-streak + 1 if streak < 0 else 1)
         mag *= streak_mult(run)
     return mag if won else -mag
+
+
+# --------------------------------------------------------------------------- per-race ratings
+# A player has one rating for each race they queue as (Random is a race of its own): its own MMR,
+# placements, streak and record, and its own row on the ladder. The race picked to play as is the
+# "active" one: its numbers sit at the top level of the player record, where every page reads them,
+# and every race's numbers (the active one's too) are kept in player["races"].
+RACE_KEYS = ("terran", "zerg", "protoss", "random")
+RATING_KEYS = ("mmr", "ranked", "placements_left", "wins", "losses", "s_wins", "s_losses", "streak", "best_streak", "peak",
+               "season_peak")
+
+
+def fresh_rating(mmr: float = None) -> dict:
+    return dict(mmr=float(START_MMR if mmr is None else mmr), ranked=False, placements_left=PLACEMENTS, wins=0, losses=0, s_wins=0,
+                s_losses=0, streak=0, best_streak=0, peak=0.0, season_peak=0.0)
+
+
+def ensure_races(p: dict) -> dict:
+    """Give an older player record its per-race ratings: the rating so far belongs to the race on the profile."""
+    if p.get("race") not in RACE_KEYS:
+        p["race"] = "terran"
+    if not isinstance(p.get("races"), dict):
+        p["races"] = {}
+    if p["race"] not in p["races"]:
+        if not p["races"] and (p.get("wins") or p.get("losses")):
+            p.setdefault("legacy_race", p["race"])     # games from before 1.7.0 counted for this race
+        p["races"][p["race"]] = {k: p.get(k, fresh_rating()[k]) for k in RATING_KEYS}
+    return p
+
+
+def sync_active(p: dict) -> dict:
+    """Copy the active race's numbers (top level) into player["races"]."""
+    ensure_races(p)
+    p["races"][p["race"]] = {k: p.get(k, fresh_rating()[k]) for k in RATING_KEYS}
+    return p
+
+
+def set_active_race(p: dict, race: str, start_mmr: float = None) -> dict:
+    """Play as another race: keep the current race's numbers and bring that race's to the top level."""
+    if race not in RACE_KEYS:
+        return p
+    sync_active(p)
+    e = p["races"].get(race) or fresh_rating(start_mmr)
+    p["races"][race] = e
+    p["race"] = race
+    for k in RATING_KEYS:
+        p[k] = e.get(k, fresh_rating(start_mmr)[k])
+    return p
+
+
+def merge_players(rows, player):
+    """Standings with the player's ranked rows slotted in by MMR. `player` is one row or a list of them
+    (one per race the player is ranked with)."""
+    mine = [x for x in (player if isinstance(player, list) else [player] if player else []) if x and x.get("ranked")]
+    if not mine:
+        return list(rows)
+    mine.sort(key=lambda x: -x["mmr"])
+    out, i = [], 0
+    for b in rows:
+        while i < len(mine) and mine[i]["mmr"] >= b["mmr"]:
+            out.append(mine[i])
+            i += 1
+        out.append(b)
+    out.extend(mine[i:])
+    return out
+
+
+def career(p: dict) -> dict:
+    """All races together: games, wins, losses and the best streak and peak of any of them."""
+    sync_active(p)
+    es = list(p["races"].values())
+    return dict(wins=sum(int(e.get("wins") or 0) for e in es), losses=sum(int(e.get("losses") or 0) for e in es),
+                best_streak=max([int(e.get("best_streak") or 0) for e in es] or [0]),
+                peak=max([float(e.get("peak") or 0) for e in es] or [0.0]))
 
 
 def season_bounds(ts: float):
@@ -423,6 +498,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(matches)").fetchall()}
+        if "rated_race" not in cols:        # 1.7.0: which race's rating a game counted for
+            self.db.execute("ALTER TABLE matches ADD COLUMN rated_race TEXT")
 
     def get(self, key, default=None):
         with self.lock:

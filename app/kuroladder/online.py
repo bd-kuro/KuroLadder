@@ -19,7 +19,7 @@ from . import events as ev
 from . import replay as replay_mod
 from . import roster
 from . import winutil
-from .core import (is_gm, set_lines, lines as league_lines, START_MMR, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
+from .core import (merge_players, RACE_KEYS, career, ensure_races, set_active_race, sync_active, is_gm, set_lines, lines as league_lines, START_MMR, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
                    season_name, REGIONS, hard_act, progress_view)
 from .game import Ladder, match_summary, post_webhook
 from .sim import Sim
@@ -30,6 +30,28 @@ BOT_COLS = ["id", "name", "clan", "country", "race", "mmr", "s_wins", "s_losses"
             "season_peak", "style", "manner", "gg", "activity", "fav_map", "joined", "bg", "arc", "talk", "panic", "tilt", "region"]
 HUMAN_COLS = ["id", "name", "race", "country", "mmr", "s_wins", "s_losses", "streak", "wins", "losses", "peak",
               "season_peak", "ranked", "last_seen", "placements_left", "region"]
+RACE_COLS = ["id", "race", "mmr", "s_wins", "s_losses", "streak", "wins", "losses", "peak", "season_peak", "ranked", "placements_left"]
+RATING_FIELDS = ("mmr", "peak", "season_peak", "wins", "losses", "s_wins", "s_losses", "streak", "best_streak", "placements_left")
+
+
+def take_rating(p, me):
+    """Copy the service's ratings into the local player record. Services from 1.7.0 on send one rating
+    per race; the active race's goes to the top level. Older services send a single rating."""
+    races = me.get("races")
+    if isinstance(races, dict) and races:
+        ensure_races(p)
+        for race, e in races.items():
+            if race in RACE_KEYS and isinstance(e, dict):
+                p["races"][race] = {k: (bool(e.get(k)) if k == "ranked" else e.get(k, 0)) for k in RATING_FIELDS + ("ranked",)}
+        cur = p["races"].get(p["race"])
+        if cur:
+            p.update(cur)
+        return p
+    for k in RATING_FIELDS:
+        if k in me:
+            p[k] = me[k]
+    p["ranked"] = bool(me.get("ranked"))
+    return p
 
 
 def online_wanted() -> bool:
@@ -125,6 +147,7 @@ class MirrorSim:
         self.season_no = 0
         self._rank_cache = None
         self.me_id = None           # my own (negative) id: I am shown as the local player instead
+        self.extra = []             # other humans' second, third ... ranked race: one more ladder row each
 
     @staticmethod
     def is_ranked(b):
@@ -150,7 +173,25 @@ class MirrorSim:
                      fav_map="", joined="", skill=h["mmr"], form=0.0, tilt=0.3, talk=0.0, panic=0.3, friend=-h["id"] in friends,
                      x={})
             bots[h["id"]] = h
+        # per-race ratings (services from 1.7.0 on): a human has a ladder row for each race they are ranked with
+        by_id = {}
+        for row in data.get("races") or []:
+            r = dict(zip(RACE_COLS, row))
+            by_id.setdefault(r["id"], []).append(r)
+        extra = []
+        for hid, rs in by_id.items():
+            h = bots.get(hid)
+            ranked = sorted((r for r in rs if r["ranked"]), key=lambda r: -r["mmr"])
+            if not h or not h.get("human") or not ranked:
+                continue
+            for i, r in enumerate(ranked):
+                row = h if i == 0 else dict(h)
+                row.update(race=r["race"], mmr=r["mmr"], s_wins=r["s_wins"], s_losses=r["s_losses"], streak=r["streak"], ranked=True,
+                           skill=r["mmr"])
+                if i:
+                    extra.append(row)
         self.bots = bots
+        self.extra = extra
         self._rank_cache = None
 
     def load_world(self, world, now=None):
@@ -179,19 +220,8 @@ class MirrorSim:
 
     def standings(self, player=None):
         if self._rank_cache is None:
-            self._rank_cache = sorted((b for b in self.bots.values() if self.is_ranked(b)), key=lambda b: -b["mmr"])
-        rows = self._rank_cache
-        if player and player.get("ranked"):
-            out, placed = [], False
-            for b in rows:
-                if not placed and player["mmr"] >= b["mmr"]:
-                    out.append(player)
-                    placed = True
-                out.append(b)
-            if not placed:
-                out.append(player)
-            return out
-        return list(rows)
+            self._rank_cache = sorted([b for b in self.bots.values() if self.is_ranked(b)] + list(self.extra), key=lambda b: -b["mmr"])
+        return merge_players(self._rank_cache, player)
 
     def unranked(self):
         return [b for b in self.bots.values() if not self.is_ranked(b)]
@@ -263,10 +293,7 @@ class OnlineLadder(Ladder):
         if not me:
             return
         p = self.player()
-        for k in ("mmr", "peak", "season_peak", "wins", "losses", "s_wins", "s_losses", "streak", "best_streak", "placements_left"):
-            if k in me:
-                p[k] = me[k]
-        p["ranked"] = bool(me.get("ranked"))
+        take_rating(p, me)
         self.take_extras(p, me)
         self.save_player(p)
         mine = p.get("region")
@@ -299,8 +326,12 @@ class OnlineLadder(Ladder):
                 self.take_me(me)
                 self.sync(force=True)
                 return self.player()
-            if race in ("terran", "zerg", "protoss", "random"):
-                p["race"] = race
+            if race in RACE_KEYS and race != p["race"]:
+                self.set_race(p, race)
+                try:
+                    self.net.call("/me", dict(race=race))
+                except NetError:
+                    pass
             self.save_player(p)
             return p
 
@@ -329,13 +360,29 @@ class OnlineLadder(Ladder):
         except NetError:
             pass
 
+    def set_race(self, p, race):
+        """Play as another race. The service is told too (it shows your race beside your name), in the
+        background so finding a game does not wait on it."""
+        if race in RACE_KEYS and race != p.get("race"):
+            super().set_race(p, race)
+
+            def tell():
+                try:
+                    self.net.call("/me", dict(race=race))
+                    self.last_roster = 0
+                except Exception:
+                    pass
+            threading.Thread(target=tell, daemon=True).start()
+        return p
+
     def update_profile(self, name=None, race=None, region=None):
         """Names are fixed on the shared ladder (everyone can see them); race and region can change."""
         with self.lock:
             p = self.player()
             change = {}
-            if race in ("terran", "zerg", "protoss", "random") and race != p["race"]:
-                p["race"] = change["race"] = race
+            if race in RACE_KEYS and race != p["race"]:
+                self.set_race(p, race)
+                change["race"] = race
             if region in REGIONS and region != p.get("region"):
                 p["region"] = change["region"] = region
             if change:
@@ -501,6 +548,22 @@ class OnlineLadder(Ladder):
                 total=len(self.sim.standings()) + 1, human=human, trophies=(rec.get("trophies") or {}) if human else {},
                 progress=progress_view(rec.get("prog")) if human else None,
                 avatar_url=self.avatar_url(pid, who.get("avatar")) if human else None)
+            if human and isinstance(who.get("races"), dict):
+                rows = []
+                for race in RACE_KEYS:
+                    e = who["races"].get(race)
+                    if not e or not (e.get("wins", 0) + e.get("losses", 0) or e.get("ranked")):
+                        continue
+                    row = dict(race=race, played=True, active=race == who.get("race"), ranked=bool(e.get("ranked")),
+                               placements_left=e.get("placements_left", PLACEMENTS), wins=e.get("wins", 0), losses=e.get("losses", 0),
+                               s_wins=e.get("s_wins", 0), s_losses=e.get("s_losses", 0), streak=e.get("streak", 0))
+                    if e.get("ranked"):
+                        rk = self.sim.rank_of(e["mmr"])
+                        g = is_gm(rk)
+                        row.update(mmr=round(e["mmr"]), peak=round(e.get("peak") or e["mmr"]), rank=rk, league=league_of(e["mmr"], g)[0],
+                                   tier=league_of(e["mmr"], g)[1], league_name=league_label(e["mmr"], g))
+                    rows.append(row)
+                out["races"] = rows
             if human:
                 st = who.get("status") or {}
                 if st.get("s") == "playing" and time.time() - (who.get("last_seen") or 0) < 200:
@@ -557,7 +620,7 @@ class OnlineLadder(Ladder):
         if not self.account().get("token"):
             raise ValueError("Set up your shared ladder profile first.")
         try:
-            r = self.net.call("/queue", dict(mode="ranked", exclude=list(exclude)))
+            r = self.net.call("/queue", dict(mode="ranked", exclude=list(exclude), race=p.get("race")))
         except NetError as e:
             raise ValueError(str(e))
         bot = r["bot"]
@@ -616,7 +679,7 @@ class OnlineLadder(Ladder):
         """Send the result to the service; it moves my MMR and the bot's. If it cannot be reached
         the result is kept and sent again for the next hour and a half (the bot stays reserved)."""
         placement = 1 if p.get("placements_left", 0) > 0 else 0
-        body = dict(outcome="win" if won else "loss", duration=int(res.get("duration", 0)), map=c["map"], my_race=my_race,
+        body = dict(outcome="win" if won else "loss", duration=int(res.get("duration", 0)), map=c["map"], my_race=my_race, race=p["race"],
                     note="rage quit" if (res.get("bot") or {}).get("ragequit") else "",
                     stats=dict(apm=(score.get("me") or {}).get("apm"), opp_apm=(score.get("opp") or {}).get("apm")))
         try:
@@ -644,10 +707,9 @@ class OnlineLadder(Ladder):
 
     def apply_result(self, p, r):
         me = r.get("me") or {}
-        for k in ("mmr", "peak", "season_peak", "wins", "losses", "s_wins", "s_losses", "streak", "best_streak", "placements_left"):
-            if k in me:
-                p[k] = me[k]
-        p["ranked"] = bool(me.get("ranked"))
+        if r.get("race") in RACE_KEYS and r["race"] != p["race"] and isinstance(me.get("races"), dict):
+            self.set_race(p, r["race"])         # a friend game rated for another race: show that race's result
+        take_rating(p, me)
         self.take_extras(p, me)
         self._progress = r.get("progress")
         self.last_roster = 0            # the standings changed: fetch them again soon
@@ -855,6 +917,8 @@ class OnlineLadder(Ladder):
         ident = "|".join([str(info["seed"])] + sorted(pl["toon"] or pl["name"].lower() for pl in info["players"]))
         body = dict(key=hashlib.sha256(ident.encode("utf-8")).hexdigest()[:40], outcome=me["result"], duration=info["duration"],
                     map=info["map"], my_race=norm(me["race"]), opp_race=norm(opp["race"]), opp_name=opp["name"])
+        # a friend game counts for the race played, or for Random when you play as Random
+        body["race"] = "random" if self.player().get("race") == "random" else body["my_race"]
         return dict(path=path, mtime=mtime, me_i=me_i, body=body, opp_name=opp["name"], map=info["map"], duration=info["duration"])
 
     def record_friend_game(self, item, r):
