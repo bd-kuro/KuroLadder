@@ -80,6 +80,60 @@ def paths(dota_root):
 
 
 # --------------------------------------------------------------------------- the pinned bot script
+# Small additions to Open Hyper AI's own files, put in when the script is installed (so their files stay theirs and a
+# new pinned version only needs these anchors checked). Each one hands a decision to kuro/skill.lua, which does
+# nothing unless the lineup file gives the bot a skill.
+_DESIRE_HOOK = """
+-- KuroLadder: how much this bot wants this, by its skill (kuro/skill.lua)
+do
+	local okKuro, KuroS = pcall(require, GetScriptDirectory()..'/kuro/skill')
+	if okKuro and KuroS and GetDesire then
+		local kuroBase = GetDesire
+		function GetDesire() return KuroS.Desire('%s', GetBot(), kuroBase()) end
+	end
+end
+"""
+_ABILITY_HOOK = """
+-- KuroLadder: a weaker player has moments where no spell or item gets used (kuro/skill.lua)
+do
+	local okKuro, KuroS = pcall(require, GetScriptDirectory()..'/kuro/skill')
+	if okKuro and KuroS then
+		local kuroAbility, kuroItem = AbilityUsageThink, ItemUsageThink
+		function AbilityUsageThink() if KuroS.Lapse(GetBot()) then return end return kuroAbility() end
+		function ItemUsageThink() if KuroS.Lapse(GetBot()) then return end return kuroItem() end
+	end
+end
+
+"""
+HOOKS = [  # (file, text to put the addition in front of, or None for the end of the file, addition)
+    ("mode_farm_generic.lua", None, _DESIRE_HOOK % "farm"),
+    ("mode_push_tower_top_generic.lua", None, _DESIRE_HOOK % "push"),
+    ("mode_push_tower_mid_generic.lua", None, _DESIRE_HOOK % "push"),
+    ("mode_push_tower_bot_generic.lua", None, _DESIRE_HOOK % "push"),
+    ("mode_roam_generic.lua", None, _DESIRE_HOOK % "roam"),
+    ("mode_ward_generic.lua", None, _DESIRE_HOOK % "ward"),
+    ("mode_team_roam_generic.lua", "X.GetDesire = GetDesire", _DESIRE_HOOK % "fight"),
+    ("ability_item_usage_generic.lua", "X.AbilityLevelUpThink = AbilityLevelUpThink", _ABILITY_HOOK),
+]
+
+
+def apply_hooks(bots_dir):
+    for name, anchor, text in HOOKS:
+        path = os.path.join(bots_dir, name)
+        src = open(path, encoding="utf-8").read()
+        if "KuroLadder:" in src and name != "mode_laning_generic.lua":
+            continue
+        if anchor is None:
+            src = src.rstrip("\n") + "\n" + text
+        else:
+            i = src.rfind(anchor)
+            if i < 0:
+                raise RuntimeError("bot script changed: %s has no '%s'" % (name, anchor))
+            src = src[:i] + text.lstrip("\n") + src[i:]
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(src)
+
+
 def _copy_script(dest):
     """Open Hyper AI's bots/ folder with our overlay on top, plus a marker with the script version."""
     shutil.copytree(UPSTREAM_BOTS, dest)
@@ -89,6 +143,7 @@ def _copy_script(dest):
         os.makedirs(os.path.join(dest, rel), exist_ok=True)
         for f in files:
             shutil.copy2(os.path.join(base, f), os.path.join(dest, rel, f))
+    apply_hooks(dest)
     pin = open(os.path.join(os.path.dirname(UPSTREAM_BOTS), "PINNED.txt"), encoding="utf-8").read().strip()
     with open(os.path.join(dest, MARKER), "w", encoding="utf-8") as f:
         f.write("KuroLadder bot script %s\n%s\n" % (SCRIPT_VERSION, pin))

@@ -35,4 +35,35 @@ function M.DenyChance(s) return knob("deny_base", 0.35) + knob("deny_gain", 0.25
 -- from this skill (0..1) up, a bot holds its attack until a creep can be killed, instead of hitting it early
 function M.PatienceFrom() return knob("patience_from", 0.42) end
 
+-- A knob that runs from one value at skill 0 to another at skill 1: name_lo .. name_hi
+local function slope(name, lo, hi, s) local a = knob(name .. "_lo", lo) return a + (knob(name .. "_hi", hi) - a) * s end
+
+-- How much a bot wants a mode (farm, push, roam, ward, fight). Urgent desires (0.9 and up) and "no" are left alone.
+local DESIRE = { farm = { 1, 1 }, push = { 1, 1 }, roam = { 1, 1 }, ward = { 1, 1 }, fight = { 1, 1 } }
+function M.Desire(kind, bot, d)
+	if type(d) ~= "number" or d <= 0 or d >= 0.9 then return d end
+	local s = M.Skill(bot)
+	local def = DESIRE[kind]
+	if s == nil or def == nil then return d end
+	return math.min(0.89, d * slope(kind, def[1], def[2], s))
+end
+
+-- Lapses: the share of the time a bot uses no spell or item at all, in short stretches.
+function M.Lapse(bot)
+	local s = M.Skill(bot)
+	if s == nil then return false end
+	local share = slope("lapse", 0, 0, s)
+	if share <= 0 then return false end
+	local t = DotaTime()
+	if bot.kuroLapseUntil and t < bot.kuroLapseUntil then return true end
+	if bot.kuroLapseRoll == nil or t >= bot.kuroLapseRoll then
+		bot.kuroLapseRoll = t + 3.0
+		if RandomFloat(0, 1) < 0.5 then
+			bot.kuroLapseUntil = t + math.min(3.0, 6.0 * share)
+			return true
+		end
+	end
+	return false
+end
+
 return M
