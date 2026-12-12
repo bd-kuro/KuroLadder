@@ -32,5 +32,7 @@ end
 function M.LastHitChance(s) return knob("lh_base", 0.40) + knob("lh_gain", 0.50) * s end
 -- chance to deny an allied creep that could be denied (real players deny 3-8 by 10 minutes at every medal)
 function M.DenyChance(s) return knob("deny_base", 0.10) + knob("deny_gain", 0.25) * s end
+-- from this skill (0..1) up, a bot holds its attack until a creep can be killed, instead of hitting it early
+function M.PatienceFrom() return knob("patience_from", 2) end
 
 return M

@@ -195,6 +195,10 @@ if kuroSkill or local_mode_laning_generic or (J.GetPosition(bot) == 1 and J.IsPo
 				or (moveToCreep and GetUnitToUnitDistance(bot, hitCreep) > botAttackRange * 0.8) then
 					bot:Action_MoveToUnit(hitCreep)
 					return
+				elseif moveToCreep and kuroSkill and kuroSkill >= Kuro.PatienceFrom() then
+					-- KuroLadder: a better player waits for the creep to get low instead of hitting it early
+					bot:Action_ClearActions(true)
+					return
 				else
 					bot:SetTarget(hitCreep)
 					bot:Action_AttackUnit(hitCreep, true)
