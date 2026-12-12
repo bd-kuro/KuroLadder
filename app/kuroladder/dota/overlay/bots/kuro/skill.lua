@@ -84,14 +84,14 @@ local function objective(kind, bot, d, s)
 	-- Late on, nobody waits for a pick-off any more: first any lead will do, then being level, so games end when
 	-- real ones do (about 33 minutes at the top of the ladder, about 40 at the bottom).
 	local t, need = DotaTime() / 60, knob("objective_lead", 2)
-	local late = knob("late_lo", 31) + (knob("late_hi", 26) - knob("late_lo", 31)) * s
+	local late = knob("late_lo", 29) + (knob("late_hi", 26) - knob("late_lo", 29)) * s
 	if t > late then need = 1 end
-	if t > late + knob("late_all", 7) then need = 0 end
+	if t > late + knob("late_all", 4) then need = 0 end
 	if lead < need then return d end
 	if bot.laneToPush ~= nil and bot.laneToPush ~= lane then return d end
 	if bot.laneToPush == nil and lead < 2 and lane ~= LANE_MID then return d end      -- no agreed lane: go mid together
 	local want = slope("objective", 0.55, 0.86, s)
-	if t > late then want = math.max(want, knob("late_want", 0.7)) end
+	if t > late then want = math.max(want, knob("late_want", 0.8)) end
 	if want > d then
 		M.Call(bot, "push " .. LANE_WORD[kind] .. ", " .. (5 - aliveCount(GetOpposingTeam())) .. " of them are dead", GetLaneFrontLocation(bot:GetTeam(), lane, 0))
 		return want
