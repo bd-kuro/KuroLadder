@@ -122,9 +122,12 @@ end
 """
 HOOKS = [  # (file, text to put the addition in front of, or None for the end of the file, addition)
     ("mode_farm_generic.lua", None, _DESIRE_HOOK % "farm"),
-    ("mode_push_tower_top_generic.lua", None, _DESIRE_HOOK % "push"),
-    ("mode_push_tower_mid_generic.lua", None, _DESIRE_HOOK % "push"),
-    ("mode_push_tower_bot_generic.lua", None, _DESIRE_HOOK % "push"),
+    ("mode_push_tower_top_generic.lua", None, _DESIRE_HOOK % "push_top"),
+    ("mode_push_tower_mid_generic.lua", None, _DESIRE_HOOK % "push_mid"),
+    ("mode_push_tower_bot_generic.lua", None, _DESIRE_HOOK % "push_bot"),
+    # between waves a better player takes the nearest camp instead of walking to the next lane
+    ("mode_farm_generic.lua", "if bEarlyGame and nDeaths < 5 then", "if bEarlyGame and nDeaths < 5 and not KuroCamps(bot) then", "replace"),
+    ("mode_farm_generic.lua", "", "local okKuroC, KuroCS = pcall(require, GetScriptDirectory()..'/kuro/skill')\nlocal function KuroCamps(b) return okKuroC and KuroCS ~= nil and KuroCS.PreferCamps(b) end -- KuroLadder: camps between waves\n", "prepend"),
     ("mode_roam_generic.lua", None, _DESIRE_HOOK % "roam"),
     ("mode_ward_generic.lua", None, _DESIRE_HOOK % "ward"),
     ("mode_team_roam_generic.lua", "X.GetDesire = GetDesire", _DESIRE_HOOK % "fight"),
@@ -134,12 +137,16 @@ HOOKS = [  # (file, text to put the addition in front of, or None for the end of
 
 
 def apply_hooks(bots_dir):
-    for name, anchor, text in HOOKS:
+    for name, anchor, text, *how in HOOKS:
         path = os.path.join(bots_dir, name)
         src = open(path, encoding="utf-8").read()
-        if "KuroLadder:" in src and name != "mode_laning_generic.lua":
-            continue
-        if anchor is None:
+        if how and how[0] == "replace":
+            if src.count(anchor) != 1:
+                raise RuntimeError("bot script changed: %s has %d of '%s'" % (name, src.count(anchor), anchor))
+            src = src.replace(anchor, text)
+        elif how and how[0] == "prepend":
+            src = text + src
+        elif anchor is None:
             src = src.rstrip("\n") + "\n" + text
         else:
             i = src.rfind(anchor)

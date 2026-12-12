@@ -40,12 +40,99 @@ local function slope(name, lo, hi, s) local a = knob(name .. "_lo", lo) return a
 
 -- How much a bot wants a mode (farm, push, roam, ward, fight). Urgent desires (0.9 and up) and "no" are left alone.
 local DESIRE = { farm = { 1, 1 }, push = { 1, 1 }, roam = { 1, 1 }, ward = { 1, 1 }, fight = { 1, 1 } }
-function M.Desire(kind, bot, d)
-	if type(d) ~= "number" or d <= 0 or d >= 0.9 then return d end
+local PUSH_LANE = { push_top = LANE_TOP, push_mid = LANE_MID, push_bot = LANE_BOT }
+local LANE_WORD = { push_top = "top", push_mid = "mid", push_bot = "bot" }
+
+local function aliveCount(team)
+	local n = 0
+	for _, pid in pairs(GetTeamPlayers(team)) do
+		if IsHeroAlive(pid) then n = n + 1 end
+	end
+	return n
+end
+
+-- Calls: what a player would say or ping to their team. One call per team every so often, never spam.
+local lastCall = {}
+function M.Call(bot, text, loc)
+	local team, t = bot:GetTeam(), DotaTime()
+	if lastCall[team] ~= nil and t - lastCall[team] < knob("call_gap", 45) then return end
+	lastCall[team] = t
+	if knob("calls", 1) ~= 1 then return end
+	bot:ActionImmediate_Chat(text, false)
+	if loc ~= nil then bot:ActionImmediate_Ping(loc.x, loc.y, true) end
+end
+
+-- Objectives: with a clear numbers lead after the laning stage, a better team goes for a tower instead of drifting.
+local function objective(kind, bot, d, s)
+	local lane = PUSH_LANE[kind]
+	if lane == nil or DotaTime() < 60 * knob("objective_from", 10) or not bot:IsAlive() then return d end
+	if bot:GetHealth() < 0.5 * bot:GetMaxHealth() then return d end
+	local lead = aliveCount(bot:GetTeam()) - aliveCount(GetOpposingTeam())
+	if lead < knob("objective_lead", 2) then return d end
+	if bot.laneToPush ~= nil and bot.laneToPush ~= lane then return d end
+	local want = slope("objective", 0.45, 0.86, s)
+	if want > d then
+		M.Call(bot, "push " .. LANE_WORD[kind] .. ", " .. (5 - aliveCount(GetOpposingTeam())) .. " of them are dead", GetLaneFrontLocation(bot:GetTeam(), lane, 0))
+		return want
+	end
+	return d
+end
+
+-- Camps between waves (see the addition in mode_farm_generic.lua): from this skill up, a core with no lane creeps
+-- nearby goes to the nearest jungle camp. Below it, Open Hyper AI's own early-game rule (walk to a safe lane).
+function M.PreferCamps(bot)
 	local s = M.Skill(bot)
-	local def = DESIRE[kind]
-	if s == nil or def == nil then return d end
-	return math.min(0.89, d * slope(kind, def[1], def[2], s))
+	return s ~= nil and s >= knob("camps_from", 2)
+end
+-- Test games only (knob trace=1): once a second note which mode the bot is in, and at 10:00, 20:00 and 30:00 say the
+-- shares in all chat, where the replay keeps them. Never on in a ladder game.
+local MODE_NAMES = nil
+local function modeName(m)
+	if MODE_NAMES == nil then
+		MODE_NAMES = {}
+		for name, v in pairs({ laning = BOT_MODE_LANING, attack = BOT_MODE_ATTACK, roam = BOT_MODE_ROAM, retreat = BOT_MODE_RETREAT, shop = BOT_MODE_SECRET_SHOP,
+			sideshop = BOT_MODE_SIDE_SHOP, pushT = BOT_MODE_PUSH_TOWER_TOP, pushM = BOT_MODE_PUSH_TOWER_MID, pushB = BOT_MODE_PUSH_TOWER_BOT,
+			defT = BOT_MODE_DEFEND_TOWER_TOP, defM = BOT_MODE_DEFEND_TOWER_MID, defB = BOT_MODE_DEFEND_TOWER_BOT, assemble = BOT_MODE_ASSEMBLE,
+			teamroam = BOT_MODE_TEAM_ROAM, farm = BOT_MODE_FARM, defally = BOT_MODE_DEFEND_ALLY, evasive = BOT_MODE_EVASIVE_MANEUVERS,
+			roshan = BOT_MODE_ROSHAN, item = BOT_MODE_ITEM, ward = BOT_MODE_WARD, rune = BOT_MODE_RUNE, outpost = BOT_MODE_OUTPOST, none = BOT_MODE_NONE }) do
+			if v ~= nil then MODE_NAMES[v] = name end
+		end
+	end
+	return MODE_NAMES[m] or tostring(m)
+end
+local function track(bot)
+	local t = DotaTime()
+	if t < 0 or not bot:IsHero() or bot:IsIllusion() then return end
+	if bot.kuroTrackAt ~= nil and t - bot.kuroTrackAt < 1 then return end
+	bot.kuroTrackAt = t
+	bot.kuroModes = bot.kuroModes or {}
+	local name = bot:IsAlive() and modeName(bot:GetActiveMode()) or "dead"
+	bot.kuroModes[name] = (bot.kuroModes[name] or 0) + 1
+	local window = math.floor(t / 600)
+	if bot.kuroWindow == nil then bot.kuroWindow = window end
+	if window ~= bot.kuroWindow and window <= 3 then
+		local parts = {}
+		for n, c in pairs(bot.kuroModes) do parts[#parts + 1] = n .. "=" .. c end
+		bot:ActionImmediate_Chat("KL|" .. string.sub(bot:GetUnitName(), 15) .. "|" .. bot.kuroWindow .. "|" .. table.concat(parts, ","), true)
+		bot.kuroModes = {}
+		bot.kuroWindow = window
+	end
+end
+
+function M.Desire(kind, bot, d)
+	if kind == "farm" and knob("trace", 0) == 1 then pcall(track, bot) end
+	if type(d) ~= "number" or d >= 0.9 then return d end
+	local s = M.Skill(bot)
+	if s == nil then return d end
+	local base = PUSH_LANE[kind] and "push" or kind
+	local def = DESIRE[base]
+	if def == nil then return d end
+	if d > 0 then d = math.min(0.89, d * slope(base, def[1], def[2], s)) end
+	if PUSH_LANE[kind] and knob("objectives", 0) == 1 then
+		local ok, v = pcall(objective, kind, bot, d, s)
+		if ok and type(v) == "number" then d = v end
+	end
+	return d
 end
 
 -- When laning ends (seconds on the game clock): lane_end_lo .. lane_end_hi, in minutes. Not set = Open Hyper AI's own rule
