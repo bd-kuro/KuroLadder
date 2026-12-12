@@ -263,3 +263,12 @@ svg.pfp { shape-rendering: crispEdges; }
 .actbadge { display: inline-flex; flex-direction: column; align-items: center; font-size: 11px; color: var(--mute); gap: 2px; }
 .earned { border-color: var(--violet); background: linear-gradient(160deg, #1b1430, var(--panel) 60%); }
 .earned .up { margin: 8px 0 0; }
+/* ---------- living world ---------- */
+.badge.rival { border-color: var(--violet); color: var(--violet2); }
+.promo { text-align: center; }
+.promo-em { display: inline-block; animation: promo-in 0.9s cubic-bezier(.2, 1.4, .4, 1) both; filter: drop-shadow(0 0 22px #a78bfa88); }
+.promo-word { font-size: 13px; letter-spacing: 4px; text-transform: uppercase; color: var(--mute); margin-top: 10px; animation: promo-fade 0.6s 0.5s both; }
+.promo-league { font-size: 34px; font-weight: 800; margin: 4px 0 6px; animation: promo-fade 0.6s 0.7s both; }
+.promo p, .promo .btn { animation: promo-fade 0.6s 0.9s both; }
+@keyframes promo-in { 0% { transform: scale(0.2) rotate(-25deg); opacity: 0; } 70% { opacity: 1; } 100% { transform: scale(1) rotate(0); opacity: 1; } }
+@keyframes promo-fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }

@@ -57,12 +57,13 @@ const leagueText = (r) => gmSub(r) ? `<span class="lg-grandmaster">(GM)</span> <
 const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}`;
 
 /* ---------------------------------------------------------------- navigation */
-const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["settings", "Settings"]];
+const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["inbox", "Inbox"], ["settings", "Settings"]];
 function drawRail() {
   const st = S.state; const base = S.route.split("/")[0];
   $("#nav").innerHTML = NAV.map(([k, label]) => {
     const on = k.split("/")[0] === base && (k !== "profile/0" || S.route === "profile/0");
-    const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>' : "";
+    const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>'
+      : k === "inbox" && st && st.inbox_unread ? `<span class="tag">${st.inbox_unread}</span>` : "";
     return `<a class="${on ? "on" : ""}" href="#/${k}">${label}${tag}</a>`;
   }).join("");
   if (st) $("#railfoot").innerHTML = `<div title="${esc(st.season.name)}"><b>${esc(st.season.name.split(" (")[0])}</b></div><div title="${st.season.next_hard ? "The next act opens a new episode: everyone goes back to the same starting MMR and plays full placements." : "The next act is a soft reset: every MMR is pulled a quarter of the way back to the start, then five small placement games."}">${st.season.days_left} days left, then ${st.season.next_hard ? "a new episode" : "a soft reset"}</div>
@@ -80,8 +81,9 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
+    if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
     $("#main").scrollTop = 0;
   } catch (e) { $("#page").innerHTML = `<div class="panel"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button></div>`; }
 }
@@ -311,6 +313,7 @@ async function pagePlay() {
         <div class="panel"><div class="row spread"><h2>Your last games</h2><a class="link small muted" href="#/matches">All matches</a></div>${recent}</div>
       </div>
       <div class="grid" style="align-content:start">
+        ${newsPanel(st.news)}
         <div class="panel feed"><h2>In a game right now</h2>${live}</div>
         <div class="panel feed"><h2>Just finished</h2>${feed}</div>
       </div>
@@ -374,7 +377,7 @@ function endFlow() { clearInterval(startFlow.i); S.flow = null; $("#overlay").cl
 function vsCard(c) {
   const p = S.state.player; const o = c.card;
   const me = `<div class="side">${emblem(p.ranked ? p.league : "unranked", p.tier, 76)}<div class="name">${esc(p.name)}</div><div class="row gap6" style="justify-content:center">${raceChip(c.race)}<span class="muted">${p.ranked ? esc(p.league_name) + ", " + p.mmr + " MMR" : "Unranked"}</span></div></div>`;
-  const them = `<div class="side opp">${emblem(o.league, o.tier, 76)}<div class="name">${pname(o)}</div><div class="row gap6" style="justify-content:center">${raceChip(o.race)}<span class="muted">${o.ranked ? esc(o.league_name) + ", " + o.mmr + " MMR" : "Unranked, in placements"}</span></div>
+  const them = `<div class="side opp">${emblem(o.league, o.tier, 76)}<div class="name">${pname(o)}${isRival(c.bot_id != null ? c.bot_id : o.id) ? ' <span class="badge rival">rival</span>' : ""}</div><div class="row gap6" style="justify-content:center">${raceChip(o.race)}<span class="muted">${o.ranked ? esc(o.league_name) + ", " + o.mmr + " MMR" : "Unranked, in placements"}</span></div>
     <div class="small muted mt8">${o.wins}–${o.losses} this act${o.h2h[0] + o.h2h[1] ? `, you are ${o.h2h[0]}–${o.h2h[1]} against them` : ""}</div>${o.style_name ? `<div class="small mt8">Known for: <b>${esc(o.style_name)}</b></div>` : ""}</div>`;
   return `<div class="vs">${me}<div class="mid">VS</div>${them}</div>`;
 }
@@ -530,7 +533,7 @@ async function pageMatch(id, chkOverride) {
   const build = (b) => (b && b.length ? `<div class="build">${b.map((x) => `<span class="num muted">${fmtDur(x[0])}</span><span class="num dim">${x[2]}</span><span class="${x[3]}">${esc(x[1].replace(/([a-z])([A-Z])/g, "$1 $2"))}</span>`).join("")}</div>` : `<div class="empty">No build order recorded.</div>`);
   const reviewNote = cur && cur.phase === "review" && cur.result_id === m.id ? `<div class="banner violet"><span>StarCraft II is still open on this game so you can look around. It closes when you start the next one.</span><button class="btn" id="closesc2">Close it now</button></div>` : "";
   $("#page").innerHTML = `${reviewNote}<div class="result"><div class="word ${m.outcome}">${word}</div>${ratingLine}
-      <div style="margin-left:auto" class="right"><div>${raceChip(m.my_race)} <span class="dim">vs</span> ${raceChip(m.opp_race)} <span class="link" onclick="go('${m.kind === "friend" ? "friends" : "profile/" + m.opp_id}')">${esc(m.opp_name)}</span></div><div class="muted small">${esc(m.map_name)}, ${fmtDur(m.duration)}, ${dateStr(m.ts)}</div></div></div>
+      <div style="margin-left:auto" class="right"><div>${raceChip(m.my_race)} <span class="dim">vs</span> ${raceChip(m.opp_race)} <span class="link" onclick="go('${m.kind === "friend" ? "friends" : "profile/" + m.opp_id}')">${esc(m.opp_name)}</span>${isRival(m.opp_id) ? ' <span class="badge rival">rival</span>' : ""}</div><div class="muted small">${esc(m.map_name)}, ${fmtDur(m.duration)}, ${dateStr(m.ts)}</div></div></div>
     ${why ? `<p class="muted">${why}</p>` : ""}
     ${earnedPanel(rt.progress, await catalog())}
     <div class="row mb wrap"><button class="btn red" id="again">Next match</button><button class="btn" id="showrep" ${m.has_replay ? "" : "disabled"}>Show the replay file</button><button class="btn ghost" id="tg">${S.showGraph ? "Hide" : "Show"} supply graph</button>${oi.style_name ? `<span class="muted small">Opponent's style: <b>${esc(oi.style_name)}</b>${oi.cheese ? ", opened with " + esc(oi.cheese.replace("_", " ")) : ""}</span>` : ""}</div>
@@ -543,12 +546,74 @@ async function pageMatch(id, chkOverride) {
       <div class="panel"><h2>${esc(op.name || "Opponent")}'s build</h2>${build(op.build)}</div>
     </div>`;
   $("#again").onclick = () => { go("play"); };
+  maybePromotion(m, rt);
   $("#showrep").onclick = () => api("show_replay", { id: m.id }).catch((e) => toast(e.message));
   $("#tg").onclick = () => { S.showGraph = !S.showGraph; pageMatch(id, chkOverride); };
   if ($("#bcsel")) $("#bcsel").onchange = async (e) => {
     const v = e.target.value; if (!v) return pageMatch(id, null);
     try { pageMatch(id, await api(`build_check?id=${m.id}&build=${encodeURIComponent(v)}`)); } catch (err) { toast(err.message); } };
   if ($("#closesc2")) $("#closesc2").onclick = async () => { await api("close_sc2", {}); S.state = null; await refreshState(); pageMatch(id); };
+}
+
+/* ---------------------------------------------------------------- living world: news, inbox, rivals, stories, recap */
+const isRival = (id) => !!(S.state && (S.state.rivals || []).some((r) => r.id === id));
+const newsLine = (n) => `<div class="it">${n.ids && n.ids[0] != null ? `<span class="link" onclick="go('profile/${n.ids[0]}')">${esc(n.text)}</span>` : `<span>${esc(n.text)}</span>`}<span class="t">${ago(n.ts)}</span></div>`;
+function newsPanel(news) {
+  if (!news || !news.length) return "";
+  return `<div class="panel feed"><h2>Ladder news</h2>${news.slice(0, 6).map(newsLine).join("")}</div>`;
+}
+async function pageInbox() {
+  const d = await api("inbox");
+  if (S.state) { S.state.inbox_unread = 0; drawRail(); }
+  const items = d.items.length ? d.items.map(newsLine).join("") : `<div class="empty">Nothing yet. Your rivals passing you, friends going up a league, tournament wins and the end of the act show up here.</div>`;
+  const news = (await api("news?limit=30")).items;
+  $("#page").innerHTML = `<h1>Inbox</h1><p class="sub">What happened on the ladder that has to do with you.</p>
+    <div class="grid g2"><div class="panel feed"><h2>For you</h2>${items}</div><div class="panel feed"><h2>Ladder news</h2>${news.length ? news.map(newsLine).join("") : '<div class="empty">No news yet. Give the ladder a few minutes.</div>'}</div></div>`;
+}
+function storyPanel(p) {
+  if (p.is_player) {
+    const rv = p.rivals || [];
+    return `<div class="panel"><h2>Your rivals</h2>${rv.length ? rv.map((r) => `<div class="row spread"><span>${raceChip(r.race)} <span class="link" onclick="go('profile/${r.id}')">${esc(r.name)}</span></span><span class="num ${r.wins > r.losses ? "win" : r.wins < r.losses ? "loss" : "muted"}">${r.wins}–${r.losses}</span></div>`).join("")
+      : '<p class="muted" style="margin:0">Play the same opponent a few times and they become your rival. You hear about it when they pass you on the ladder.</p>'}</div>`;
+  }
+  const lines = p.story || [], rv = p.rivalry;
+  if (!lines.length && !(rv && rv.wins + rv.losses)) return "";
+  const head = rv && rv.wins + rv.losses ? `<p style="margin:0 0 8px">${rv.rival ? "Your rival. " : ""}You are <b class="num">${rv.wins}–${rv.losses}</b> against ${esc(p.name)}.</p>` : "";
+  return `<div class="panel"><h2>Lately</h2>${head}${lines.map((l) => `<div class="small muted">${esc(l)}</div>`).join("")}</div>`;
+}
+const LEAGUE_UP = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"];
+const labelKey = (label) => { const t = String(label || ""); return t.startsWith("(GM)") || t === "Grandmaster" ? "grandmaster" : t.split(" ")[0].toLowerCase(); };
+// A promotion gets its own moment, once, right after the game that earned it.
+function maybePromotion(m, rt) {
+  if (!rt || !rt.league) return;
+  const placed = rt.placement && rt.ranked;
+  const from = labelKey(rt.league_before), to = labelKey(rt.league);
+  const up = placed || (rt.league_before && LEAGUE_UP.indexOf(to) > LEAGUE_UP.indexOf(from));
+  const key = "kl_promo_" + m.id;
+  if (!up || Date.now() / 1000 - m.ts > 900 || localStorage.getItem(key)) return;
+  localStorage.setItem(key, "1");
+  const tier = (String(rt.league).match(/(\d)$/) || [])[1] || 1;
+  $("#modalbox").innerHTML = `<div class="promo"><div class="promo-em">${emblem(to, +tier, 150)}</div>
+    <div class="promo-word">${placed ? "Placed" : "Promoted"}</div><div class="promo-league lg-${esc(to)}">${esc(rt.league)}</div>
+    <p class="muted">${placed ? `Your placements are done. ${rt.after} MMR, rank ${rt.rank}.` : `Up from ${esc(rt.league_before)}. ${rt.after} MMR, rank ${rt.rank}.`}</p>
+    <button class="btn red" id="promook">Nice</button></div>`;
+  $("#modal").classList.add("show");
+  $("#promook").onclick = () => $("#modal").classList.remove("show");
+}
+// The act that just ended, once, the first time the app opens in the new act.
+function showRecap(r) {
+  S.recapShown = true;
+  if ($("#modal").classList.contains("show")) return;
+  const races = r.races.map((x) => `<tr><td>${raceChip(x.race)} ${esc(cap(x.race))}</td><td class="r num">${x.wins}–${x.games - x.wins}</td><td class="r num">${x.peak || "–"}</td><td>${x.league ? `<span class="lg-${esc(x.league_key)}">${esc(x.league)}</span>` : '<span class="muted">Unranked</span>'}</td></tr>`).join("");
+  $("#modalbox").innerHTML = `<h2>${esc(r.name ? r.name.split(" (")[0] : "Last act")} is over</h2>
+    <p class="muted">${r.games} rated games, ${r.wins} wins and ${r.losses} losses.${r.final ? ` You finished ${esc(r.final)}${r.rank ? ", rank " + r.rank : ""}.` : ""}</p>
+    <table><thead><tr><th>Race</th><th class="r">W–L</th><th class="r">Best MMR</th><th>Best league</th></tr></thead><tbody>${races}</tbody></table>
+    <div class="tiles mt">${r.best_streak ? `<div class="tile"><div class="v num">W${r.best_streak}</div><div class="k">best streak</div></div>` : ""}
+      ${r.best_win ? `<div class="tile"><div class="v num">${r.best_win.mmr}</div><div class="k">best win, ${esc(r.best_win.name)}</div></div>` : ""}
+      ${r.rival ? `<div class="tile"><div class="v num">${r.rival.w}–${r.rival.l}</div><div class="k">vs ${esc(r.rival.name)}</div></div>` : ""}</div>
+    <div class="row mt"><button class="btn red" id="recapok">On to the new act</button></div>`;
+  $("#modal").classList.add("show");
+  $("#recapok").onclick = async () => { $("#modal").classList.remove("show"); S.state.recap = null; try { await api("recap_done", {}); } catch (e) { /* shown again next time */ } };
 }
 
 /* ---------------------------------------------------------------- stats */
@@ -588,14 +653,14 @@ async function pageProfile(id, page) {
       ${p.h2h_wins + p.h2h_losses ? `<h3 class="mt">You against them: ${p.h2h_wins}–${p.h2h_losses}</h3>${p.h2h.slice(0, 6).map((m) => `<div class="row spread small"><span class="link" onclick="go('match/${m.id}')">${m.outcome === "win" ? '<b class="win">WIN</b>' : m.outcome === "loss" ? '<b class="loss">LOSS</b>' : esc(m.outcome)} on ${esc(m.map_name)}</span><span class="dim">${ago(m.ts)}</span></div>`).join("")}` : ""}
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${face(p, 96)}${emblem(p.league, p.tier, 96)}
-      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1>${wears ? `<div class="ptitle">${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
+      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}${p.rivalry && p.rivalry.rival ? ' <span class="badge rival">rival</span>' : ""}</h1>${wears ? `<div class="ptitle">${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
       <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}${Object.keys(p.trophies || {}).length ? `<div class="row wrap mt8" style="gap:14px">${troBadges(p.trophies)}</div>` : ""}</div></div>
     <div class="tiles mb">${p.progress ? `<div class="tile"><div class="v num">${p.progress.account.level}</div><div class="k">account level</div></div>` : ""}<div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
       <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div></div>
     ${racesPanel(p)}${progressPanels(p, cat, p.is_player)}
     <div class="grid g2"><div class="panel"><h2>MMR over time${p.is_player && p.races && p.races.length ? ` <span class="muted small">${esc(cap(p.race))}</span>` : ""}</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
-      <div class="grid" style="align-content:start">${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
+      <div class="grid" style="align-content:start">${storyPanel(p)}${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
     <div class="panel mt" style="padding:14px 8px 6px"><h2 style="padding:0 12px">Match history <span class="muted small">${p.history_total} games</span></h2>${hist ? `<table><thead><tr><th>Result</th><th>Matchup</th><th>Map</th><th>Length</th><th></th><th class="r">MMR</th><th class="r">When</th></tr></thead><tbody>${hist}</tbody></table>` : `<div class="empty">No games played yet.</div>`}</div>
     <div class="pager"><button class="btn" id="prev" ${p.page <= 0 ? "disabled" : ""}>Newer</button><span class="muted num">Page ${p.page + 1} of ${pages}</span><button class="btn" id="next" ${p.page >= pages - 1 ? "disabled" : ""}>Older</button></div>`;
   $("#prev").onclick = () => pageProfile(id, p.page - 1); $("#next").onclick = () => pageProfile(id, p.page + 1);

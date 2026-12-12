@@ -12,6 +12,7 @@ import time
 from . import events as ev
 from . import replay as replay_mod
 from . import learn, roster, winutil
+from .world import World
 from .core import (START_MMR, GM_SIZE, is_gm, lines_from, set_lines, sr_offset, lines as league_lines, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act, progress_view,
@@ -132,6 +133,7 @@ class Ladder:
         self.rng = rng or random.Random()
         self.setup_world()
         self.events = ev.Events(self.store, self.sim)
+        self.living = World(self)
         self.current = None             # the match being found / played / reviewed
         self.last_tick = 0.0
         self.reference = {}
@@ -636,6 +638,19 @@ class Ladder:
         games.sort(key=lambda g: -g["top"])
         return games[:limit]
 
+    def world_tick(self):
+        """News, inbox and the rest of the living world (from the background thread, every few minutes)."""
+        with self.lock:
+            return self.living.tick()
+
+    def world_view(self, pid=None):
+        """Extra lines for a profile page: their story, and your record against them."""
+        with self.lock:
+            b = self.sim.bots.get(int(pid)) if pid else None
+            if not b:
+                return {}
+            return dict(story=self.living.story(b), rivalry=self.living.rivalry(int(pid)))
+
     def state(self):
         with self.lock:
             self.poll()
@@ -645,6 +660,8 @@ class Ladder:
                 ladder_size=len(self.sim.bots), shared=self.online_view(), **self.world_counts(),
                 current=self.current_view(), event=self.event_brief(), recent=self.matches(limit=6)["rows"],
                 sc2=self.sc2_status(), feed=self.feed(), live=self.live_view(),
+                news=self.living.news(8), inbox_unread=self.living.inbox()["unread"], recap=self.living.pending_recap(),
+                rivals=self.living.rivals(),
             )
 
     def sc2_status(self):
