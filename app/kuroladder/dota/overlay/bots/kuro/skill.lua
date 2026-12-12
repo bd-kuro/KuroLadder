@@ -31,7 +31,7 @@ end
 M.Knob = knob
 
 -- chance to take a last hit that is there to be taken
-function M.LastHitChance(s) return math.min(1, knob("lh_base", 0.45) + knob("lh_gain", 0.9) * s) end
+function M.LastHitChance(s) return math.min(1, knob("lh_base", 0.76) + knob("lh_gain", 0.4) * s) end
 -- One roll per creep: on a miss this bot does not get its timed hit on that creep (it may still die to a stray attack).
 function M.TakeLastHit(bot, creep)
 	local s = M.Skill(bot)
