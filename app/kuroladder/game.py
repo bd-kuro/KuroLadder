@@ -1096,6 +1096,12 @@ class Ladder:
                 won = outcome == "win"
                 if mode == "ranked" and b:
                     delta, placement = self.rate_ranked(c, res, p, b, won, my_race, now, before, score)
+                    cb = getattr(self, "on_ranked_result", None)      # chat and bot friends hear about it (social_sc2.py)
+                    if cb:
+                        try:
+                            cb(b, won)
+                        except Exception:
+                            pass
             event_note = None
             if mode == "event" and c.get("event_id") and counted:
                 e = self.events.get(c["event_id"])

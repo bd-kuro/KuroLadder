@@ -60,10 +60,10 @@ const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</spa
 
 /* ---------------------------------------------------------------- navigation */
 // one section per game, then the things that belong to the app as a whole
-const NAV = [["", "StarCraft II"], ["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"],
+const NAV = [["", "StarCraft II"], ["play", "Play"], ["ladder", "Ladder"], ["chat", "Chat"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"],
   ["", "Dota 2"], ["dota", "Play"], ["dladder", "Ladder"], ["dchat", "Chat"], ["dfriends", "Friends"], ["dmatches", "Matches"], ["dstats", "Stats"], ["dprofile", "Profile"],
   ["", "KuroLadder"], ["inbox", "Inbox"], ["settings", "Settings"]];
-const NAV_ALSO = { match: "matches", event: "events", dmatch: "dmatches", dbot: "dladder" };      // pages that light up another entry
+const NAV_ALSO = { match: "matches", event: "events", dmatch: "dmatches", dbot: "dladder", bfriends: "chat" };      // pages that light up another entry
 function drawRail() {
   const st = S.state; const base = S.route.split("/")[0];
   $("#nav").innerHTML = NAV.map(([k, label]) => {
@@ -71,7 +71,8 @@ function drawRail() {
     const on = (k.split("/")[0] === base || NAV_ALSO[base] === k) && (k !== "profile/0" || S.route === "profile/0");
     const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>'
       : k === "inbox" && st && st.inbox_unread ? `<span class="tag">${st.inbox_unread}</span>`
-      : k === "dchat" && DS.unread ? `<span class="tag">${DS.unread}</span>` : k === "dfriends" && DS.requests ? `<span class="tag">${DS.requests}</span>` : "";
+      : k === "dchat" && SOC.dota.unread ? `<span class="tag">${SOC.dota.unread}</span>` : k === "dfriends" && SOC.dota.requests ? `<span class="tag">${SOC.dota.requests}</span>`
+      : k === "chat" && SOC.sc2.unread + SOC.sc2.requests ? `<span class="tag">${SOC.sc2.unread + SOC.sc2.requests}</span>` : "";
     return `<a class="${on ? "on" : ""}" href="#/${k}">${label}${tag}</a>`;
   }).join("");
   if (st) $("#railfoot").innerHTML = `<div title="${esc(st.season.name)}"><b>${esc(st.season.name.split(" (")[0])}</b></div><div title="${st.season.next_hard ? "The next act opens a new episode: everyone goes back to the same starting MMR and plays full placements." : "The next act is a soft reset: every MMR is pulled a quarter of the way back to the start, then five small placement games."}">${st.season.days_left} days left, then ${st.season.next_hard ? "a new episode" : "a soft reset"}</div>
@@ -89,7 +90,7 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, dchat: pageDotaChat, dfriends: pageDotaFriends, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, dchat: pageDotaChat, dfriends: pageDotaFriends, chat: pageSc2Chat, bfriends: pageSc2BotFriends, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
     if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
     else maybeTurnedPro();
@@ -702,6 +703,7 @@ async function pageStats() {
 /* ---------------------------------------------------------------- profile (same page for bots and you) */
 async function pageProfile(id, page) {
   const p = await api(`profile?id=${+id || 0}&page=${page || 0}`);
+  setTimeout(() => sc2FriendBar(id), 0);
   const cat = await catalog(), wears = titleOf(cat, p.progress);
   const picTools = p.is_player && p.progress ? `<div class="row gap6 mt8"><button class="btn" id="picbtn">${p.avatar_url ? "Change picture" : "Add a picture"}</button>${p.avatar_url ? '<button class="btn ghost" id="picdel">Remove</button>' : ""}<input type="file" id="picfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></div>` : "";
   const rec = (o) => Object.entries(o || {}).map(([k, v]) => `<tr><td>${k.length === 1 ? raceChip({ T: "terran", Z: "zerg", P: "protoss" }[k]) + " vs " + { T: "Terran", Z: "Zerg", P: "Protoss" }[k] : esc(k)}</td><td class="r num">${v[0]}–${v[1]}</td><td class="r num">${pct(v[0], v[1])}</td></tr>`).join("") || `<tr><td class="muted">No games yet</td></tr>`;
@@ -1224,65 +1226,91 @@ async function pageDotaBot(id) {
   act("#badd", "request", "Friend request sent."); act("#bremove", "remove"); act("#binvite", "invite", "Invite sent. Their answer shows up in chat.");
 }
 
-/* ---------------------------------------------------------------- Dota 2: chat, friends, party (all bots, all on this PC) */
-const DS = { unread: 0, requests: 0, channel: "general", last: 0, timer: null };
-async function dotaSocialPoll() {
-  try { const v = await api("dota_social"); DS.unread = v.unread - v.incoming.length; DS.requests = v.incoming.length; drawRail(); } catch (e) { /* Dota not set up */ }
+/* ---------------------------------------------------------------- chat, friends, party: one set of pages for both games.
+   Everyone in them is a bot from that game's ladder; it is all kept on this PC. */
+const SOC = {
+  dota: { api: "dota_social", chat: "dchat", friends: "dfriends", prof: "dbot/", title: "Dota 2", party: true, unread: 0, requests: 0, channel: "general", last: 0 },
+  sc2: { api: "sc2_social", chat: "chat", friends: "bfriends", prof: "profile/", title: "StarCraft II", party: false, unread: 0, requests: 0, channel: "general", last: 0 },
+};
+const DS = SOC.dota; let socTimer = null;
+async function socialPoll() {
+  for (const G of Object.values(SOC)) { try { const v = await api(G.api); G.unread = v.unread - v.incoming.length; G.requests = v.incoming.length; } catch (e) { /* that game is not set up */ } }
+  drawRail();
 }
-setInterval(() => { if (!["dchat", "dfriends"].includes((S.route || "").split("/")[0])) dotaSocialPoll(); }, 20000); setTimeout(dotaSocialPoll, 4000);
+setInterval(() => { if (!["dchat", "dfriends", "chat", "bfriends"].includes((S.route || "").split("/")[0])) socialPoll(); }, 20000); setTimeout(socialPoll, 4000);
 const stateDot = (st) => `<span class="on-dot ${st === "game" ? "game" : st === "offline" ? "" : "on"}" title="${st === "game" ? "In a game" : st === "party" ? "In your party" : st === "online" ? "Online" : "Offline"}"></span>`;
-const chatLine = (m, me) => `<div class="cl ${m.sender === 0 ? "mine" : ""}"><span class="ct">${new Date(m.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span> ${m.sender === 0 ? `<b class="cn me">${esc(m.name)}</b>` : `<a class="cn" href="#/dbot/${m.sender}">${esc(m.name)}</a>`}: ${esc(m.text)}</div>`;
-async function pageDotaChat(arg) {
-  clearInterval(DS.timer);
-  if (!(await dotaReady())) return;
-  if (arg) DS.channel = decodeURIComponent(arg);
-  const v = await api("dota_social?channel=" + encodeURIComponent(DS.channel));
-  const th = v.threads.find((t) => t.channel === DS.channel);
-  const friend = DS.channel.startsWith("w:") ? v.friends.find((f) => "w:" + f.id === DS.channel) : null;
-  const title = DS.channel === "general" ? `General <span class="small muted">${v.online} online</span>` : DS.channel === "party" ? `Party <span class="small muted">${v.party.length ? v.party.map((p) => esc(p.name)).join(", ") : "nobody yet"}</span>`
+const socMedal = (G, f) => (G === SOC.dota ? (f.ranked ? medalText(f) : `<span class="lg-unranked">Placements ${f.wins + f.losses}/5</span>`) : `<span class="${f.ranked ? "" : "lg-unranked"}">${esc(f.medal)}</span>`);
+async function pageChat(G, arg) {
+  clearInterval(socTimer);
+  if (G === SOC.dota && !(await dotaReady())) return;
+  if (arg) G.channel = decodeURIComponent(arg);
+  if (G.channel === "party" && !G.party) G.channel = "general";
+  const v = await api(G.api + "?channel=" + encodeURIComponent(G.channel));
+  const line = (m) => `<div class="cl ${m.sender === 0 ? "mine" : ""}"><span class="ct">${new Date(m.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span> ${m.sender === 0 ? `<b class="cn me">${esc(m.name)}</b>` : `<a class="cn" href="#/${G.prof}${m.sender}">${esc(m.name)}</a>`}: ${esc(m.text)}</div>`;
+  const th = v.threads.find((t) => t.channel === G.channel);
+  const friend = G.channel.startsWith("w:") ? v.friends.find((f) => "w:" + f.id === G.channel) : null;
+  const title = G.channel === "general" ? `General <span class="small muted">${v.online} online</span>` : G.channel === "party" ? `Party <span class="small muted">${v.party.length ? v.party.map((p) => esc(p.name)).join(", ") : "nobody yet"}</span>`
     : `${friend ? stateDot(friend.state) : ""}${esc((th || friend || {}).name || "Whisper")}`;
-  const chan = (k, label, n) => `<a class="chan ${DS.channel === k ? "on" : ""}" href="#/dchat/${encodeURIComponent(k)}">${label}${n ? `<span class="tag">${n}</span>` : ""}</a>`;
+  const chan = (k, label, n) => `<a class="chan ${G.channel === k ? "on" : ""}" href="#/${G.chat}/${encodeURIComponent(k)}">${label}${n ? `<span class="tag">${n}</span>` : ""}</a>`;
   const whisperable = v.friends.filter((f) => !v.threads.some((t) => t.id === f.id));
-  $("#page").innerHTML = `<h1>Dota 2 chat</h1><p class="sub">Everyone here is a bot from your ladder. What they say is scripted from their mood and record; it all stays on this PC.</p>
-    <div class="chat"><div class="chans">${chan("general", "General")}${chan("party", "Party" + (v.party.length ? " (" + v.party.length + ")" : ""))}
+  $("#page").innerHTML = `<div class="row spread"><h1>${G.title} chat</h1><button class="btn" onclick="go('${G.friends}')">${G === SOC.sc2 ? "Bot friends" : "Friends"}${v.incoming.length ? ` <span class="badge red">${v.incoming.length}</span>` : ""}</button></div>
+    <p class="sub">Everyone here is a bot from your ${G.title} ladder. What they say is scripted from their mood and record, and it all stays on this PC${G === SOC.sc2 ? ": your real friends on the shared ladder don't see it" : ""}.</p>
+    <div class="chat"><div class="chans">${chan("general", "General")}${G.party ? chan("party", "Party" + (v.party.length ? " (" + v.party.length + ")" : "")) : ""}
       <div class="navh" style="padding-left:12px">Whispers</div>${v.threads.map((t) => chan(t.channel, stateDot(t.state) + esc(t.name), t.unread)).join("") || ""}${whisperable.map((f) => chan("w:" + f.id, stateDot(f.state) + esc(f.name))).join("")}
       ${v.threads.length + whisperable.length ? "" : `<div class="small muted" style="padding:6px 12px">Add a friend to whisper them.</div>`}</div>
-      <div class="cmain"><div class="chead">${title}</div><div class="clog" id="clog">${v.messages.map(chatLine).join("") || `<div class="empty">Nothing here yet.</div>`}</div>
-      <form class="cform" id="cform"><input type="text" id="cin" maxlength="300" autocomplete="off" placeholder="${DS.channel === "party" && !v.party.length ? "Invite a friend to your party first" : "Say something"}"><button class="btn red">Send</button></form></div></div>`;
+      <div class="cmain"><div class="chead">${title}</div><div class="clog" id="clog">${v.messages.map(line).join("") || `<div class="empty">Nothing here yet.</div>`}</div>
+      <form class="cform" id="cform"><input type="text" id="cin" maxlength="300" autocomplete="off" placeholder="${G.channel === "party" && !v.party.length ? "Invite a friend to your party first" : "Say something"}"><button class="btn red">Send</button></form></div></div>`;
   const log = $("#clog"); log.scrollTop = log.scrollHeight;
-  DS.last = v.messages.length ? v.messages[v.messages.length - 1].id : 0;
-  api("dota_social", { what: "seen", channel: DS.channel }).then(dotaSocialPoll).catch(() => {});
+  G.last = v.messages.length ? v.messages[v.messages.length - 1].id : 0;
+  api(G.api, { what: "seen", channel: G.channel }).then(socialPoll).catch(() => {});
   const more = async () => {
-    if ((S.route || "").split("/")[0] !== "dchat") return clearInterval(DS.timer);
-    const n = await api(`dota_social?channel=${encodeURIComponent(DS.channel)}&after=${DS.last}`);
+    if ((S.route || "").split("/")[0] !== G.chat) return clearInterval(socTimer);
+    const n = await api(`${G.api}?channel=${encodeURIComponent(G.channel)}&after=${G.last}`);
     if (!n.messages.length || !$("#clog")) return;
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-    if (!DS.last) log.innerHTML = "";
-    log.insertAdjacentHTML("beforeend", n.messages.map(chatLine).join("")); DS.last = n.messages[n.messages.length - 1].id;
+    if (!G.last) log.innerHTML = "";
+    log.insertAdjacentHTML("beforeend", n.messages.map(line).join("")); G.last = n.messages[n.messages.length - 1].id;
     if (stick) log.scrollTop = log.scrollHeight;
-    api("dota_social", { what: "seen", channel: DS.channel }).catch(() => {});
+    api(G.api, { what: "seen", channel: G.channel }).catch(() => {});
   };
-  DS.timer = setInterval(() => more().catch(() => {}), 2500);
-  $("#cform").onsubmit = async (e) => { e.preventDefault(); const t = $("#cin").value.trim(); if (!t) return; $("#cin").value = ""; try { await api("dota_social", { what: "say", channel: DS.channel, text: t }); await more(); } catch (err) { toast(err.message); } };
+  socTimer = setInterval(() => more().catch(() => {}), 2500);
+  $("#cform").onsubmit = async (e) => { e.preventDefault(); const t = $("#cin").value.trim(); if (!t) return; $("#cin").value = ""; try { await api(G.api, { what: "say", channel: G.channel, text: t }); await more(); } catch (err) { toast(err.message); } };
   $("#cin").focus();
 }
-async function pageDotaFriends() {
-  clearInterval(DS.timer);
-  if (!(await dotaReady())) return;
-  const v = await api("dota_social"); DS.requests = v.incoming.length; drawRail();
-  const who = (f) => `<a href="#/dbot/${f.id}"><b>${esc(f.name)}</b></a> <span class="small muted">${esc(f.role_name)}</span>`;
+async function pageBotFriends(G) {
+  clearInterval(socTimer);
+  if (G === SOC.dota && !(await dotaReady())) return;
+  const v = await api(G.api); G.requests = v.incoming.length; drawRail();
+  const who = (f) => `<a href="#/${G.prof}${f.id}"><b>${esc(f.name)}</b></a> <span class="small muted">${esc(f.role_name)}</span>`;
   const btn = (what, id, label, cls) => `<button class="btn ${cls || ""}" data-w="${what}" data-id="${id}">${label}</button>`;
-  const inc = v.incoming.map((f) => `<tr><td>${stateDot(f.state)}${who(f)}</td><td>${medalText(f)}</td><td class="muted">"${esc(f.note || "add me")}"</td><td class="r">${btn("accept", f.id, "Accept", "red")} ${btn("decline", f.id, "Decline", "ghost")}</td></tr>`).join("");
-  const party = v.party.map((f) => `<tr><td>${stateDot("party")}${who(f)}</td><td>${medalText(f)}</td><td class="r">${btn("kick", f.id, "Remove", "ghost")}</td></tr>`).join("");
-  const fr = v.friends.map((f) => `<tr><td>${stateDot(f.state)}${who(f)}</td><td>${regionTag(f.region)}</td><td>${f.ranked ? medalText(f) : `<span class="lg-unranked">Placements ${f.wins + f.losses}/5</span>`}</td>
-      <td class="small muted">${f.state === "game" ? "In a game, about " + f.mins + " min left" : f.state === "party" ? "In your party" : f.state === "online" ? "Online" : "Offline"}</td>
-      <td class="r"><button class="btn" onclick="go('dchat/w:${f.id}')">Whisper</button> ${f.state === "online" ? btn("invite", f.id, "Invite", "red") : ""} ${btn("remove", f.id, "Remove", "ghost")}</td></tr>`).join("");
-  $("#page").innerHTML = `<h1>Dota 2 friends</h1><p class="sub">Add anyone from the ladder (open their profile and press Add friend). People you play with sometimes add you. A party of friends is on your team in your next game.</p>
+  const inc = v.incoming.map((f) => `<tr><td>${stateDot(f.state)}${who(f)}</td><td>${socMedal(G, f)}</td><td class="muted">"${esc(f.note || "add me")}"</td><td class="r">${btn("accept", f.id, "Accept", "red")} ${btn("decline", f.id, "Decline", "ghost")}</td></tr>`).join("");
+  const party = v.party.map((f) => `<tr><td>${stateDot("party")}${who(f)}</td><td>${socMedal(G, f)}</td><td class="r">${btn("kick", f.id, "Remove", "ghost")}</td></tr>`).join("");
+  const fr = v.friends.map((f) => `<tr><td>${stateDot(f.state)}${who(f)}</td><td>${regionTag(f.region)}</td><td>${socMedal(G, f)}</td>
+      <td class="small muted">${f.state === "game" ? "In a game" + (G.party ? ", about " + f.mins + " min left" : "") : f.state === "party" ? "In your party" : f.state === "online" ? "Online" : "Offline"}</td>
+      <td class="r"><button class="btn" onclick="go('${G.chat}/w:${f.id}')">Whisper</button> ${G.party && f.state === "online" ? btn("invite", f.id, "Invite", "red") : ""} ${btn("remove", f.id, "Remove", "ghost")}</td></tr>`).join("");
+  $("#page").innerHTML = `<div class="row spread"><h1>${G.title} ${G === SOC.sc2 ? "bot friends" : "friends"}</h1><button class="btn" onclick="go('${G.chat}')">Chat</button></div>
+    <p class="sub">Add anyone from the ladder (open their profile and press Add friend). People you play sometimes add you.${G.party ? " A party of friends is on your team in your next game." : " These are the ladder's bots; your real friends are on the Friends page."}</p>
     ${inc ? `<div class="panel mb"><h2>Friend requests</h2><table><tbody>${inc}</tbody></table></div>` : ""}
-    <div class="panel mb"><div class="row spread"><h2 style="margin:0">Your party <span class="small muted">${v.party.length} of ${v.max_party}</span></h2>${v.party.length ? `<span><button class="btn" onclick="go('dchat/party')">Party chat</button> ${btn("leave", 0, "Disband", "ghost")}</span>` : ""}</div>
-      ${party ? `<table class="mt8"><tbody>${party}</tbody></table>` : `<div class="empty">Invite an online friend. They take a seat on your team when you find a match.</div>`}</div>
-    <div class="panel"><h2>Friends <span class="small muted">${v.friends.filter((f) => f.state !== "offline").length} of ${v.friends.length} online</span></h2>${fr ? `<table><tbody>${fr}</tbody></table>` : `<div class="empty">No friends yet. Find someone on the <a href="#/dladder">ladder</a> or say hi in <a href="#/dchat/general">general chat</a>.</div>`}
+    ${G.party ? `<div class="panel mb"><div class="row spread"><h2 style="margin:0">Your party <span class="small muted">${v.party.length} of ${v.max_party}</span></h2>${v.party.length ? `<span><button class="btn" onclick="go('${G.chat}/party')">Party chat</button> ${btn("leave", 0, "Disband", "ghost")}</span>` : ""}</div>
+      ${party ? `<table class="mt8"><tbody>${party}</tbody></table>` : `<div class="empty">Invite an online friend. They take a seat on your team when you find a match.</div>`}</div>` : ""}
+    <div class="panel"><h2>Friends <span class="small muted">${v.friends.filter((f) => f.state !== "offline").length} of ${v.friends.length} online</span></h2>${fr ? `<table><tbody>${fr}</tbody></table>` : `<div class="empty">No friends yet. Find someone on the ladder or say hi in <a href="#/${G.chat}/general">general chat</a>.</div>`}
       ${v.outgoing.length ? `<div class="small muted mt8">Waiting for an answer from: ${v.outgoing.map((f) => esc(f.name)).join(", ")}</div>` : ""}</div>`;
-  $("#page").onclick = async (e) => { const b = e.target.closest("button[data-w]"); if (!b) return; try { await api("dota_social", { what: b.dataset.w, id: +b.dataset.id }); if (b.dataset.w === "invite") toast("Invite sent. Their answer shows up in chat."); pageDotaFriends(); } catch (err) { toast(err.message); } };
-  DS.timer = setInterval(() => { if (S.route === "dfriends" && !document.querySelector("button:hover")) pageDotaFriends(); else if (S.route !== "dfriends") clearInterval(DS.timer); }, 15000);
+  $("#page").onclick = async (e) => { const b = e.target.closest("button[data-w]"); if (!b) return; try { await api(G.api, { what: b.dataset.w, id: +b.dataset.id }); if (b.dataset.w === "invite") toast("Invite sent. Their answer shows up in chat."); pageBotFriends(G); } catch (err) { toast(err.message); } };
+  socTimer = setInterval(() => { if (S.route === G.friends && !document.querySelector("button:hover")) pageBotFriends(G); else if (S.route !== G.friends) clearInterval(socTimer); }, 15000);
+}
+const pageDotaChat = (arg) => pageChat(SOC.dota, arg), pageDotaFriends = () => pageBotFriends(SOC.dota);
+const pageSc2Chat = (arg) => pageChat(SOC.sc2, arg), pageSc2BotFriends = () => pageBotFriends(SOC.sc2);
+// a bot's StarCraft II profile gets the friend buttons too
+async function sc2FriendBar(id) {
+  if (!(+id > 0)) return;
+  try {
+    const st = await api("sc2_social?bot=" + (+id)); if (!st.bot || !$("#page") || S.route.split("/")[0] !== "profile") return;
+    const bar = document.createElement("div"); bar.className = "row mb"; bar.id = "sfbar";
+    bar.innerHTML = st.friend === "friend" ? `<button class="btn red" onclick="go('chat/w:${+id}')">Whisper</button><button class="btn ghost" id="sfremove">Remove friend</button>`
+      : st.friend === "outgoing" ? `<span class="muted">Friend request sent</span>` : `<button class="btn red" id="sfadd">${st.friend === "incoming" ? "Accept friend request" : "Add friend"}</button>`;
+    if ($("#sfbar")) $("#sfbar").remove();
+    $("#page").prepend(bar);
+    const act = (sel, what, msg) => { if ($(sel)) $(sel).onclick = async () => { try { await api("sc2_social", { what, id: +id }); if (msg) toast(msg); sc2FriendBar(id); } catch (e) { toast(e.message); } }; };
+    act("#sfadd", "request", "Friend request sent."); act("#sfremove", "remove");
+  } catch (e) { /* no chat on this ladder yet */ }
 }

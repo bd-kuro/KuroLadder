@@ -17,6 +17,7 @@ import time
 from ..core import data_dir
 from ..roster import make_name
 from . import SCRIPT_VERSION, setup, sim as dsim, watch
+from ..social import DB as _DB
 from .social import Social
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,52 +82,6 @@ def lobby_difficulty(mmr):
     # First real game (11 Dec): on Easy, enemy cores had 2-16 last hits at 10 minutes, far below real Heralds.
     # Hard cores had 21-36 (Herald to low Archon). So Easy only for the very bottom, Hard from Crusader up.
     return "Easy" if mmr < 300 else "Medium" if mmr < 1540 else "Hard"
-
-
-class _Rows:
-    """What a query gave back, already read (so nothing is left open on the connection)."""
-
-    def __init__(self, cur):
-        self.rows = cur.fetchall() if cur.description else []
-        self.lastrowid = cur.lastrowid
-
-    def fetchall(self):
-        return self.rows
-
-    def fetchone(self):
-        return self.rows[0] if self.rows else None
-
-    def __iter__(self):
-        return iter(self.rows)
-
-
-class _DB:
-    """One SQLite connection shared by the app's request threads and the ladder's own clock: one call at a time."""
-
-    def __init__(self, path, lock):
-        self.con = sqlite3.connect(path, check_same_thread=False)
-        self.con.row_factory = sqlite3.Row
-        self.lock = lock
-
-    def execute(self, sql, args=()):
-        with self.lock:
-            return _Rows(self.con.execute(sql, args))
-
-    def executemany(self, sql, rows):
-        with self.lock:
-            self.con.executemany(sql, rows)
-
-    def executescript(self, sql):
-        with self.lock:
-            self.con.executescript(sql)
-
-    def commit(self):
-        with self.lock:
-            self.con.commit()
-
-    def close(self):
-        with self.lock:
-            self.con.close()
 
 
 class DotaLadder:
@@ -440,7 +395,7 @@ class DotaLadder:
                           won, time.time(), extra_r=[before], heroes={b["id"]: b["hero"] for b in c["team"] + c["enemy"]},
                           dur=r.get("duration_s"))
             self.sim.save()
-            self.social.after_match(c, won, me)
+            self.social.after_match([b["id"] for b in c["team"]], [b["id"] for b in c["enemy"]], won, me, hero_name(me.get("hero") or ""))
         outcome = "void" if won is None else ("win" if won else "loss")
         lineup = {k: c[k] for k in ("lineup_id", "team", "enemy", "my_role", "avg_team", "avg_enemy", "difficulty")}
         cur = self.db.execute("INSERT INTO matches (ts,status,outcome,mmr_before,mmr_after,delta,placement,duration,hero,role,lineup,result,reason) "

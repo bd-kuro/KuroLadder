@@ -105,6 +105,21 @@ do
 end
 
 """
+_LANING_HOOK = """
+-- KuroLadder: when a bot stops laning and starts farming the map, by its skill (kuro/skill.lua)
+do
+	local okKuro, KuroS = pcall(require, GetScriptDirectory()..'/kuro/skill')
+	if okKuro and KuroS then
+		local kuroLaning = J.IsInLaningPhase
+		function J.IsInLaningPhase()
+			local t = KuroS.LaneEnd(GetBot())
+			if t == nil then return kuroLaning() end
+			return DotaTime() < t
+		end
+	end
+end
+
+"""
 HOOKS = [  # (file, text to put the addition in front of, or None for the end of the file, addition)
     ("mode_farm_generic.lua", None, _DESIRE_HOOK % "farm"),
     ("mode_push_tower_top_generic.lua", None, _DESIRE_HOOK % "push"),
@@ -114,6 +129,7 @@ HOOKS = [  # (file, text to put the addition in front of, or None for the end of
     ("mode_ward_generic.lua", None, _DESIRE_HOOK % "ward"),
     ("mode_team_roam_generic.lua", "X.GetDesire = GetDesire", _DESIRE_HOOK % "fight"),
     ("ability_item_usage_generic.lua", "X.AbilityLevelUpThink = AbilityLevelUpThink", _ABILITY_HOOK),
+    (os.path.join("FunLib", "jmz_func.lua"), "return J", _LANING_HOOK),
 ]
 
 

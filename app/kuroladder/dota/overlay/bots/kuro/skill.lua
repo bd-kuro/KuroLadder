@@ -48,6 +48,14 @@ function M.Desire(kind, bot, d)
 	return math.min(0.89, d * slope(kind, def[1], def[2], s))
 end
 
+-- When laning ends (seconds on the game clock): lane_end_lo .. lane_end_hi, in minutes. Not set = Open Hyper AI's own rule
+-- (10 minutes, or up to 14 while a bot is under 8000 net worth).
+function M.LaneEnd(bot)
+	local s = M.Skill(bot)
+	if s == nil or knob("lane_end_lo", nil) == nil then return nil end
+	return 60 * slope("lane_end", 14, 10, s)
+end
+
 -- Lapses: the share of the time a bot uses no spell or item at all, in short stretches.
 function M.Lapse(bot)
 	local s = M.Skill(bot)

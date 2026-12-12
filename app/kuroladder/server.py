@@ -38,6 +38,21 @@ def dota():
     return DOTA
 
 
+SC2_SOCIAL = {}
+
+
+def sc2_social():
+    """Chat and bot friends for the StarCraft II ladder that is open right now (private and shared keep separate files)."""
+    L = LADDER
+    if id(L) not in SC2_SOCIAL:
+        from .social_sc2 import Sc2Social
+        SC2_SOCIAL.clear()
+        s = Sc2Social(L, bool(getattr(L, "online", False)))
+        L.on_ranked_result = s.result
+        SC2_SOCIAL[id(L)] = s
+    return SC2_SOCIAL[id(L)]
+
+
 def log(*a):
     try:
         os.makedirs(os.path.join(data_dir(), "logs"), exist_ok=True)
@@ -258,6 +273,10 @@ class Handler(BaseHTTPRequestHandler):
             return dota().stats_view()
         if name == "dota_social":
             return dota().social_view(q.get("channel") or None, int(q.get("after", 0) or 0))
+        if name == "sc2_social":
+            if q.get("bot"):
+                return sc2_social().bot_state(int(q["bot"]))
+            return sc2_social().view(q.get("channel") or None, int(q.get("after", 0) or 0))
         if name == "meta":
             return dict(regions=REGION_NAMES, leagues=LEAGUE_NAMES, maps=[dict(key=m, name=MAP_NAMES[m]) for m in MAPS], styles=STYLE_NAMES,
                         version=VERSION)
@@ -346,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
             return dict(event=L.leave_event())
         if name == "dota_onboard":
             return dota().onboard(b.get("name") or L.player().get("name"), b.get("start"))
+        if name == "sc2_social":
+            return sc2_social().do(b.get("what"), channel=b.get("channel"), text=b.get("text"), id=b.get("id"))
         if name == "dota_social":
             return dota().social_do(b.get("what"), channel=b.get("channel"), text=b.get("text"), id=b.get("id"))
         if name == "dota_role":
