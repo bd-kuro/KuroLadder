@@ -66,25 +66,17 @@ const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 // least 25 when they are further away (except a win over someone far below you), and a streak of three or more in either direction makes each
 // game count for more: +15% a game, up to +60%.
 const PLACEMENT_MIN = 300, PLACEMENT_MAX = 500, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
-// ---- leagues are shares of the ladder, not fixed MMR numbers. Rank is relative: the best of a young,
-// weak ladder are still its Grandmasters, and the same league takes more skill a few acts later.
-// Counting down from the top of everyone who has finished placements: Masters is the top 11% (the
-// best 50 of them are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18% and Bronze
-// the last 20%. Those are the shares Korea's league lines give on this ladder once it has grown up.
-// The lines are worked out again every hour (every 15 minutes on the first day of an act). Until 20
-// players are ranked the old fixed lines stand in. Same rule in the app: core.lines_from.
-const DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];
-const LEAGUE_CUM = [0.80, 0.62, 0.47, 0.32, 0.11];      // share of the ladder at or above Silver, Gold, Platinum, Diamond, Masters
+// ---- leagues are fixed MMR lines (1.7.1): Korea's league lines (Blizzard's 1v1 MMR ranges, 2022
+// season 3). Cross a line and the league changes straight away. The ladder is fresh for everyone, so
+// the first to climb get there first. Grandmaster is not a line: it is always the top 50 of the
+// ladder (everyone ranked while fewer than 50 are), even if some of them are below Masters yet.
+// Same rule in the app: core.lines_from.
+const DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];   // Bronze floor, Silver, Gold, Platinum, Diamond, Masters, Masters 1 top
 const GM_SIZE = 50, LINES_MIN_PLAYERS = 20;
 function linesFrom(mmrsDesc) {
   const n = mmrsDesc.length;
-  if (n < LINES_MIN_PLAYERS) return { lines: DEFAULT_LINES.slice(), gm_n: 0, gm_cut: null, n };
-  const lines = [mmrsDesc[n - 1]];
-  for (const share of LEAGUE_CUM) lines.push(mmrsDesc[Math.max(1, Math.round(n * share)) - 1]);
-  const gmN = Math.min(GM_SIZE, Math.max(1, Math.round(n / 30)));
-  lines.push(mmrsDesc[gmN - 1]);
-  for (let i = 1; i < lines.length; i++) lines[i] = Math.max(lines[i], lines[i - 1] + 1);
-  return { lines: lines.map((v) => Math.round(v * 10) / 10), gm_n: gmN, gm_cut: Math.round(mmrsDesc[gmN - 1] * 10) / 10, n };
+  const gmN = Math.min(GM_SIZE, n);
+  return { lines: DEFAULT_LINES.slice(), gm_n: gmN, gm_cut: gmN ? Math.round(mmrsDesc[gmN - 1] * 10) / 10 : null, n };
 }
 let LINES = DEFAULT_LINES.slice(), GM_N = 0, GM_CUT = null, LINES_N = 0;
 let SR_OFFSET = 0;              // average of (MMR - skill rating) over ranked bots: turns a skill rating into "about what MMR"

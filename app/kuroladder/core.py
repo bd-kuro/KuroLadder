@@ -25,15 +25,10 @@ LEAGUES = [
     ("diamond", "Diamond", 3400, 4680),
     ("masters", "Masters", 4680, 99999),
 ]
-# ---- leagues are shares of the ladder, not fixed MMR numbers (same rule as the service: linesFrom).
-# Rank is relative: the best of a young, weak ladder are still its Grandmasters, and the same league
-# takes more skill a few acts later. Counting down from the top of everyone who has finished
-# placements: Masters is the top 11% (the best 50 of them are Grandmaster), then Diamond 21%,
-# Platinum 15%, Gold 15%, Silver 18%, and Bronze the last 20%. Those are the shares Korea's league
-# lines give on this ladder once it has grown up. Until 20 players are ranked the old fixed lines
-# (the numbers above) stand in. LEAGUES is kept up to date in place by set_lines().
+# ---- leagues are the fixed lines above (same rule as the service: linesFrom). Grandmaster is not a
+# line: it is always the top 50 of the ladder (everyone ranked while fewer than 50 are), even if some
+# of them are below Masters yet. LEAGUES is kept up to date in place by set_lines().
 DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437]     # Bronze floor, Silver, Gold, Platinum, Diamond, Masters, Masters 1 top
-LEAGUE_CUM = [0.80, 0.62, 0.47, 0.32, 0.11]                     # share of the ladder at or above Silver ... Masters
 GM_SIZE = 50
 LINES_MIN_PLAYERS = 20
 PRO_MIN_LADDER = 300          # Pro Cups start once this many players are ranked
@@ -47,16 +42,8 @@ def _jsround(x: float) -> int:
 def lines_from(mmrs_desc) -> dict:
     """League lines for a ladder, given every ranked MMR sorted best first."""
     n = len(mmrs_desc)
-    if n < LINES_MIN_PLAYERS:
-        return dict(lines=list(DEFAULT_LINES), gm_n=0, gm_cut=None, n=n)
-    lines = [mmrs_desc[n - 1]]
-    for share in LEAGUE_CUM:
-        lines.append(mmrs_desc[max(1, _jsround(n * share)) - 1])
-    gm_n = min(GM_SIZE, max(1, _jsround(n / 30.0)))
-    lines.append(mmrs_desc[gm_n - 1])
-    for i in range(1, len(lines)):
-        lines[i] = max(lines[i], lines[i - 1] + 1)
-    return dict(lines=[_jsround(v * 10) / 10.0 for v in lines], gm_n=gm_n, gm_cut=_jsround(mmrs_desc[gm_n - 1] * 10) / 10.0, n=n)
+    gm_n = min(GM_SIZE, n)
+    return dict(lines=list(DEFAULT_LINES), gm_n=gm_n, gm_cut=_jsround(mmrs_desc[gm_n - 1] * 10) / 10.0 if gm_n else None, n=n)
 
 
 def set_lines(d):
@@ -75,7 +62,7 @@ def lines() -> dict:
 
 
 def is_gm(rank) -> bool:
-    """Grandmaster is the top 50 of the ladder (fewer while the ladder is still filling up)."""
+    """Grandmaster is the top 50 of the ladder (everyone ranked while fewer than 50 are)."""
     return bool(rank) and rank <= _L["gm_n"]
 
 
@@ -181,7 +168,15 @@ def league_of(mmr: float, gm: bool = False):
             return LEAGUES[i][0], 3 if pos < 1 else (2 if pos < 2 else 1)
 
 
+def gm_below_masters(mmr: float, gm: bool) -> bool:
+    """A Grandmaster (top 50) whose MMR has not reached the Masters line yet."""
+    return bool(gm) and mmr < _L["lines"][5]
+
+
 def league_label(mmr: float, gm: bool = False) -> str:
+    """"Diamond 1", "Grandmaster", or for a top-50 player still under the Masters line "(GM) Diamond 1"."""
+    if gm_below_masters(mmr, gm):
+        return "(GM) " + league_label(mmr)
     key, tier = league_of(mmr, gm)
     return LEAGUE_NAMES[key] + (f" {tier}" if tier else "")
 

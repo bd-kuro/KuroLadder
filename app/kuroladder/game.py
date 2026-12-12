@@ -15,7 +15,7 @@ from . import learn, roster, winutil
 from .core import (START_MMR, GM_SIZE, is_gm, lines_from, set_lines, sr_offset, lines as league_lines, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act, progress_view,
-                   RACE_KEYS, career, ensure_races, set_active_race, sync_active)
+                   RACE_KEYS, career, ensure_races, set_active_race, sync_active, gm_below_masters)
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
@@ -426,6 +426,7 @@ class Ladder:
         return dict(id=b["id"], rank=rank if ranked else None, name=b["name"], clan=b.get("clan", ""), country=b.get("country", ""),
                     race=b["race"], mmr=round(b["mmr"]) if ranked else None, league=key, tier=tier, ranked=ranked,
                     placements=min(games, PLACEMENTS), wins=b["s_wins"], losses=b["s_losses"], streak=b["streak"],
+                    sub=league_label(b["mmr"]) if ranked and gm_below_masters(b["mmr"], gm) else None,
                     online=(b["id"] in self.sim.sessions) if b["id"] else True, in_game=bool(live),
                     is_player=bool(b.get("is_player")), human=bool(b.get("human")), friend=bool(b.get("friend")),
                     region=self.region_of(b))

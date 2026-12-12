@@ -9,7 +9,7 @@ const LNAME = { grandmaster: "Grandmaster", masters: "Masters", diamond: "Diamon
 const LCOLOR = { bronze: "#c07f52", silver: "#b3bdca", gold: "#e6b84a", platinum: "#68d5cd", diamond: "#6ea8ff", masters: "#c98bff", grandmaster: "#ff4264", unranked: "#6c637b" };
 const RNAME = { NA: "Americas", EU: "Europe", KR: "Korea" };
 const regionTag = (r) => (r ? `<span class="rtag r-${esc(r)}" title="${esc(RNAME[r] || r)}">${esc(r)}</span>` : "");
-// league lines move with the ladder (leagues are shares of it), so they come with the app state
+// league lines are fixed MMR numbers; they come with the app state so the graph can draw them
 const LNAMES = ["Silver", "Gold", "Platinum", "Diamond", "Masters"];
 const leagueLines = () => { const l = S.state && S.state.lines && S.state.lines.lines; return l ? LNAMES.map((n, i) => [l[i + 1], n]) : []; };
 
@@ -50,7 +50,10 @@ function emblem(league, tier, size) {
   const crown = league === "grandmaster" ? `<path d="M18 52h28l-3 5H21Z" fill="${c}"/>` : "";
   return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" aria-label="${esc(LNAME[league] || "")}"><path d="M32 3 58 18v26L32 61 6 44V18Z" fill="#0c0a11" stroke="${c}" stroke-width="2.5"/><path d="M32 3 58 18v26L32 61 6 44V18Z" fill="${c}" opacity=".10"/>${inner}${crown}</svg>`;
 }
-const leagueText = (r) => `<span class="lg-${esc(r.league)}">${esc(LNAME[r.league] || "")}${r.tier ? " " + r.tier : ""}</span>`;
+// A Grandmaster still under the Masters line shows as "(GM) Diamond 1": GM is the top 50, whatever their MMR.
+const gmSub = (r) => r.sub || (r.league_name && String(r.league_name).startsWith("(GM) ") ? String(r.league_name).slice(5) : null);
+const leagueText = (r) => gmSub(r) ? `<span class="lg-grandmaster">(GM)</span> <span class="lg-${esc(String(gmSub(r)).split(" ")[0].toLowerCase())}">${esc(gmSub(r))}</span>`
+  : `<span class="lg-${esc(r.league)}">${esc(LNAME[r.league] || "")}${r.tier ? " " + r.tier : ""}</span>`;
 const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}`;
 
 /* ---------------------------------------------------------------- navigation */
@@ -390,8 +393,8 @@ async function pageLadder() {
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
-  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players on the ladder, and it opens once 20 players have finished placements this act.</div>` : "";
-  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are shares of the ladder: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The lines move with the ladder and are worked out again every hour. One ladder for every region. Standings refresh every 5 minutes.</p>
+  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players on the ladder, whatever their MMR, so it fills as soon as players finish placements this act.</div>` : "";
+  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are set MMR lines, the same for everyone. Grandmaster is always the top 50 players, whatever their MMR, so a Grandmaster under the Masters line shows as (GM) and their league. One ladder for every region. Standings refresh every 5 minutes.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
     <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
     <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">This act</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
@@ -743,7 +746,7 @@ function showOnboarding() {
     $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
       <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. Bots start from that same line and unlock their skill only by playing.</p>
-      <p class="small muted">Your league is your place on the ladder, not a fixed MMR number: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The ladder gets stronger as everyone improves, so the same league takes more skill later on.</p>
+      <p class="small muted">Each league is a set MMR line, the same for everyone. Grandmaster is the top 50 players on the ladder at any time, even if some of them are not at the Masters line yet. MMR comes only from results against the rest of the ladder, so the same league takes more skill as everyone improves.</p>
       <p class="small muted">The ladder runs in acts and episodes. An act is a calendar month and ends in a soft reset: every MMR moves a quarter of the way back to the start, then five small placement games. Every third act opens a new episode, a hard reset with everyone back on the starting MMR.</p>
       <label class="field">Which server do you usually play on?<div class="seg" id="oregion">${Object.entries(RNAME).map(([k, n]) => `<button class="${region === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
@@ -842,7 +845,7 @@ async function pageLearn(arg) {
     const refT = `<table><thead><tr><th></th><th class="r">Workers at 6:00</th><th class="r">Supply at 8:00</th><th class="r">Unspent at 6:00</th></tr></thead><tbody>
       <tr class="me"><td><b>You</b> <span class="muted small">(your last ${mine.games || 0} games, any race)</span></td><td class="r num"><b>${n(mine.wrk6)}</b></td><td class="r num"><b>${n(mine.sup8)}</b></td><td class="r num"><b>${n(mine.unspent)}</b><span class="dim small"> avg</span></td></tr>
       ${ref.map((r) => `<tr><td><span class="lg-${r.league}">${esc(r.label)}</span>${r.same_race ? "" : ` <span class="dim small">all races</span>`}</td><td class="r num">${n(r.wrk6)}</td><td class="r num">${n(r.sup8)}</td><td class="r num">${n(r.unsp6)}</td></tr>`).join("")}</tbody></table>`;
-    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's leagues are shares of its own ladder, so early in an episode a league here is easier to reach than the table suggests, and later on it can be harder. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
+    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's MMR comes only from results on its own ladder, so early in an episode a league here is easier to reach than the table suggests, and later on it can be harder. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
       + C.climb.map((c) => { const here = c.league === myLeague || (myLeague === "grandmaster" && c.league === "masters");
         return `<div class="panel mb ${here ? "red" : ""}"><div class="row spread"><h2 style="margin:0"><span class="lg-${c.league}">${LNAME[c.league]}</span> <span class="dim">to</span> <span class="lg-${c.to}">${LNAME[c.to]}</span></h2>${here ? `<span class="badge red">You are here</span>` : ""}</div>
         <p class="muted mt8">${inlineMd(c.why)}</p>${md(c.fix.map((f) => "- " + f).join("\n"))}
