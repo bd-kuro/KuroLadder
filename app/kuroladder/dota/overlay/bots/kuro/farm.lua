@@ -68,39 +68,42 @@ local function nearestCamp(bot, range)
 end
 
 -- What to hit next: { kind = "lane", creeps } / { kind = "walk", loc } / { kind = "camp", idx, loc } / nil.
--- The pattern good cores play: kill the wave, take the camp next to the lane while the next wave walks down, come back.
+-- The pattern good cores play: hit the wave, and every so often step out to the camp beside the lane and come back.
+-- How often depends on the seat: a carry about every 30 seconds, a mid every 50, an offlaner every 75.
+local function startCamp(bot, idx, t)
+	bot.kuroCamp = { idx = idx, at = t }
+	return { kind = "camp", idx = idx, loc = camps[idx].location }
+end
+
 local function pick(bot)
 	local t = DotaTime()
+	if bot.kuroCamp ~= nil then                                           -- a camp already started is finished (within reason)
+		if t - bot.kuroCamp.at < knob("kfarm_camp_time", 35) and cleared[bot.kuroCamp.idx] ~= math.floor(t / 60) then
+			return { kind = "camp", idx = bot.kuroCamp.idx, loc = camps[bot.kuroCamp.idx].location }
+		end
+		bot.kuroCamp, bot.kuroCampDone = nil, t
+	end
+	local pos = bot.assignedRole or 1
+	local cycle = pos == 1 and knob("kfarm_cycle1", 30) or pos == 2 and knob("kfarm_cycle2", 50) or knob("kfarm_cycle3", 75)
+	local due = t - (bot.kuroCampDone or 0) > cycle
 	local towers = bot:GetNearbyTowers(1300, true)
 	local nearTower = towers ~= nil and #towers > 0
 	local creeps = (not nearTower) and bot:GetNearbyLaneCreeps(1500, true) or nil
 	if creeps ~= nil and #creeps > 0 then
-		bot.kuroLaneAt, bot.kuroCamp = t, nil
+		if due then
+			local near = nearestCamp(bot, knob("kfarm_hop", 2600))
+			if near ~= nil then return startCamp(bot, near, t) end
+		end
 		return { kind = "lane", creeps = creeps }
 	end
-	-- a camp already started is finished (within reason)
-	if bot.kuroCamp ~= nil and t - bot.kuroCamp.at < knob("kfarm_camp_time", 35) and cleared[bot.kuroCamp.idx] ~= math.floor(t / 60) then
-		return { kind = "camp", idx = bot.kuroCamp.idx, loc = camps[bot.kuroCamp.idx].location }
-	end
-	bot.kuroCamp = nil
-	-- just finished a wave: the camp beside the lane, if there is one
-	if bot.kuroLaneAt ~= nil and t - bot.kuroLaneAt < knob("kfarm_gap", 8) then
-		local near = nearestCamp(bot, knob("kfarm_hop", 2400))
-		if near ~= nil then
-			bot.kuroCamp = { idx = near, at = t }
-			return { kind = "camp", idx = near, loc = camps[near].location }
-		end
+	if due then
+		local near = nearestCamp(bot, knob("kfarm_near", 3000))
+		if near ~= nil then return startCamp(bot, near, t) end
 	end
 	local lane, loc, d = safeLane(bot)
-	if lane ~= nil and d < knob("kfarm_back", 3200) then
-		if d > 600 then return { kind = "walk", loc = loc } end
-		return { kind = "walk", loc = loc }                               -- at the lane: wait for the wave here
-	end
-	local best = nearestCamp(bot, knob("kfarm_range", 5200))
-	if best ~= nil then
-		bot.kuroCamp = { idx = best, at = t }
-		return { kind = "camp", idx = best, loc = camps[best].location }
-	end
+	if lane ~= nil and d < knob("kfarm_back", 3200) then return { kind = "walk", loc = loc } end
+	local far = nearestCamp(bot, knob("kfarm_range", 5200))
+	if far ~= nil then return startCamp(bot, far, t) end
 	if lane ~= nil then return { kind = "walk", loc = loc } end
 	return nil
 end
@@ -108,7 +111,7 @@ end
 -- How much of the time a bot of this skill farms this way: none at the bottom, all of it at the top. Decided a
 -- minute at a time so it comes in stretches, like a player who sometimes remembers and sometimes drifts.
 local function onNow(bot, s)
-	local share = (s - knob("kfarm_from", 2)) / math.max(0.01, knob("kfarm_full", 0.9) - knob("kfarm_from", 2))
+	local share = (s - knob("kfarm_from", 0.12)) / math.max(0.01, knob("kfarm_full", 0.95) - knob("kfarm_from", 0.12))
 	-- the carry lives in the jungle between waves; mid and offlane do it less (real games: about half and a third as many camps)
 	local pos = bot.assignedRole or 1
 	share = share * (pos == 1 and 1 or pos == 2 and knob("kfarm_pos2", 0.6) or knob("kfarm_pos3", 0.4))
@@ -124,9 +127,20 @@ function F.Desire(bot, base)
 	bot.kuroFarm = nil
 	if not (okS and S) then return nil end
 	local s = S.Skill(bot)
-	if s == nil or not onNow(bot, s) then return nil end
+	if s == nil then return nil end
 	if type(base) == "number" and base >= 0.9 then return nil end          -- running from something: their call
 	local t = DotaTime()
+	-- Drifting: after the lanes break up a weak player spends stretches doing nothing useful (stands, wanders a
+	-- little). Most of it at the bottom of the ladder, none from about Crusader up. Never with an enemy in sight.
+	local drift = knob("drift_lo", 0.2) * (1 - s / math.max(0.01, knob("drift_until", 0.3)))
+	if drift > 0 and t > 600 and t < 60 * knob("kfarm_end", 32) then
+		local chunk = math.floor(t / 6)
+		if ((chunk * 7919 + bot:GetPlayerID() * 104729 + 7) % 100) / 100 < drift and safe(bot) then
+			bot.kuroFarm = { kind = "idle" }
+			return knob("drift_desire", 0.6)
+		end
+	end
+	if not onNow(bot, s) then return nil end
 	local start = knob("kfarm_start_lo", 12) + (knob("kfarm_start_hi", 7) - knob("kfarm_start_lo", 12)) * s
 	if t < 60 * start or t > 60 * knob("kfarm_end", 32) then return nil end
 	if (bot.assignedRole or 1) > 3 then return nil end
@@ -160,6 +174,13 @@ function F.Think(bot)
 		end
 		return
 	end
+	if target.kind == "idle" then
+		if bot.kuroIdleAt == nil or DotaTime() - bot.kuroIdleAt > 3 then
+			bot.kuroIdleAt = DotaTime()
+			bot:Action_MoveToLocation(bot:GetLocation() + RandomVector(180))
+		end
+		return
+	end
 	if target.kind == "walk" then
 		bot:Action_MoveToLocation(target.loc)
 		return
@@ -173,7 +194,7 @@ function F.Think(bot)
 	local u = neutrals and weakest(neutrals) or nil
 	if u == nil then
 		cleared[target.idx] = math.floor(DotaTime() / 60)                    -- empty: look elsewhere until the next minute
-		bot.kuroCamp = nil
+		bot.kuroCamp, bot.kuroCampDone = nil, DotaTime()
 		return
 	end
 	bot:SetTarget(u)
