@@ -96,7 +96,7 @@ function useLines(raw) {
 async function refreshLines(env, t) {
   const [bots, humans] = await batch(env, [
     run(env, `SELECT id, mmr, skill, wins, losses, tilt FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}`),
-    run(env, "SELECT mmr FROM players WHERE ranked=1 AND banned=0"),
+    run(env, "SELECT pr.mmr FROM player_races pr JOIN players p ON p.id=pr.player_id WHERE pr.ranked=1 AND p.banned=0"),
   ]);
   const d = linesFrom([...bots.results, ...humans.results].map((r) => r.mmr).sort((a, b) => b - a));
   const nb = bots.results.length;
@@ -121,7 +121,9 @@ function humanDelta(p, oppMmr, won, seasonNo, bot = false) {
   const placement = p.placements_left !== undefined ? p.placements_left > 0 : p.s_wins + p.s_losses < PLACEMENTS;
   const surprise = Math.abs((won ? 1 : 0) - expected(p.mmr, oppMmr));      // 0 = as expected, 1 = a huge upset
   if (placement) {
-    const mag = (PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise) * (hardAct(seasonNo) ? 1 : SOFT_PLACEMENT);
+    // a soft act's placements are smaller, but only for a rating that has been ranked before: a new
+    // account, or a race you have never placed with, gets full-size placements whenever it starts
+    const mag = (PLACEMENT_MIN + (PLACEMENT_MAX - PLACEMENT_MIN) * surprise) * (hardAct(seasonNo) || !(p.peak > 0) ? 1 : SOFT_PLACEMENT);
     return won ? mag : -mag;
   }
   const raw = playerK(p.s_wins + p.s_losses, seasonNo) * surprise;
@@ -158,6 +160,7 @@ const DAY_ONE_BOOST = 3, OPENING_HOURS = 3, OPENING_BOOST = 6;
 // All three are worked out from the bot's id, its games played and the clock, so nothing is stored.
 const UNLOCK_GAMES = 300;
 const BOT_MMR_MAX = 7400;       // no bot ranks above the very best real players (Serral, Clem, Maru: about 7,000 to 7,400)
+let ENTRY_START = START_MMR;      // where a race's rating starts: the same start players register on
 let UNLOCK_BASE = 2764;         // the common starting MMR; refreshed from meta.start_mmr whenever it is read
 let CLOCK = 0;                  // the ladder's time, set by whoever is about to ask how a bot plays
 const WEEK = 604800;
@@ -249,8 +252,15 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS friend_games (key TEXT PRIMARY KEY, p1 INTEGER, o1 TEXT, info TEXT, created REAL, done INTEGER DEFAULT 0, p2 INTEGER)",
   "CREATE TABLE IF NOT EXISTS pro_events (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT, week TEXT UNIQUE, name TEXT, ts REAL, state TEXT)",
   "CREATE TABLE IF NOT EXISTS pro_points (player_id INTEGER, season TEXT, points INTEGER DEFAULT 0, events INTEGER DEFAULT 0, titles INTEGER DEFAULT 0, PRIMARY KEY (player_id, season))",
+  // one rating per race a player has played: Terran, Zerg, Protoss and Random each have their own MMR,
+  // placements and record. The rating columns on players mirror the best of them (see syncMirror).
+  `CREATE TABLE IF NOT EXISTS player_races (
+    player_id INTEGER, race TEXT, mmr REAL, peak REAL DEFAULT 0, season_peak REAL DEFAULT 0, wins INTEGER DEFAULT 0,
+    losses INTEGER DEFAULT 0, s_wins INTEGER DEFAULT 0, s_losses INTEGER DEFAULT 0, streak INTEGER DEFAULT 0,
+    best_streak INTEGER DEFAULT 0, placements_left INTEGER DEFAULT 5, ranked INTEGER DEFAULT 0, last_played REAL DEFAULT 0,
+    PRIMARY KEY (player_id, race))`,
 ];
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 async function init(env, now) {
   const cols = SEED.cols;
@@ -296,6 +306,7 @@ function fullReset(env, t) {
     run(env, `UPDATE bots SET mmr=(SELECT CAST(value AS REAL) FROM meta WHERE key='start_mmr'), peak=0, season_peak=0, wins=0, losses=0,
         s_wins=0, s_losses=0, streak=0, perf=0, last_played=0, last_opp=0, rec='{}'`),
     run(env, "DELETE FROM games"),
+    run(env, "DELETE FROM player_races"),
     run(env, "DELETE FROM holds"),
     run(env, "DELETE FROM pro_events"),
     run(env, "DELETE FROM pro_points"),
@@ -355,6 +366,12 @@ async function upgrade(env, from, now) {
   await batch(env, stmts);
   if (from >= 3 && from < 5) await batch(env, fullReset(env, Math.floor(now / STEP) * STEP));
   if (from === 5) await batch(env, voidGame2062(env));
+  // per-race ratings (1.7.0): a player's rating so far becomes the rating of the race on their profile
+  if (from < 8) await batch(env, [run(env, `INSERT OR IGNORE INTO player_races (player_id, race, mmr, peak, season_peak, wins, losses,
+      s_wins, s_losses, streak, best_streak, placements_left, ranked, last_played)
+      SELECT id, CASE WHEN race IN ('terran','zerg','protoss','random') THEN race ELSE 'terran' END, mmr, peak, season_peak, wins, losses,
+      s_wins, s_losses, streak, best_streak, placements_left, ranked, last_seen FROM players`),
+    run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')")]);
   if (from < 3) {
     const rows = await all(env, "SELECT id, pot, bg FROM bots");
     // Everyone started at 2600 MMR, but the average player here plays like about 2900, so a bot's
@@ -391,7 +408,9 @@ async function getMeta(env, keys, now) {
     await init(env, now || Date.now() / 1000);
     rows = await all(env, sql, ...want);
   }
-  if (want !== keys) {
+  // only a read that asked for the schema version can tell whether the database needs upgrading (before
+  // 1.7.0 every other read took the missing value for "version 1" and ran the whole upgrade again)
+  if (want.includes("schema")) {
     const have = Number((rows.find((r) => r.key === "schema") || {}).value) || 1;
     if (have < SCHEMA_VERSION) {
       await upgrade(env, have, now || Date.now() / 1000);
@@ -400,7 +419,7 @@ async function getMeta(env, keys, now) {
   }
   const out = {};
   for (const r of rows) out[r.key] = r.value;
-  if (Number(out.start_mmr) > 0) UNLOCK_BASE = Number(out.start_mmr);
+  if (Number(out.start_mmr) > 0) UNLOCK_BASE = ENTRY_START = Number(out.start_mmr);
   if (now) CLOCK = now;
   if (out.lines) useLines(out.lines);
   return out;
@@ -698,12 +717,15 @@ function newSeason(env, key, seasonNo, busy, t) {
     run(env, `INSERT INTO meta (key, value) SELECT 'season_' || (SELECT value FROM meta WHERE key='season_key'),
         (SELECT json_group_array(json_array(name, round(mmr), kind)) FROM (
           SELECT name, mmr, 0 AS kind FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}
-          UNION ALL SELECT name, mmr, 1 FROM players WHERE ranked=1 AND banned=0 ORDER BY mmr DESC LIMIT 50))
+          UNION ALL SELECT p.name, pr.mmr, 1 FROM player_races pr JOIN players p ON p.id=pr.player_id WHERE pr.ranked=1 AND p.banned=0
+          ORDER BY mmr DESC LIMIT 50))
         WHERE true ON CONFLICT(key) DO NOTHING`),
     run(env, `UPDATE bots SET mmr = mmr + (${START} - mmr) * ?1, perf=0`, pull),
     run(env, `UPDATE players SET mmr = mmr + (${START} - mmr) * ?1`, pull),
     run(env, "UPDATE bots SET s_wins=0, s_losses=0, season_peak=mmr, streak=0 WHERE state=0"),
     run(env, "UPDATE players SET s_wins=0, s_losses=0, season_peak=mmr, streak=0, ranked=0, placements_left=?1", PLACEMENTS),
+    run(env, `UPDATE player_races SET mmr = mmr + (${START} - mmr) * ?1`, pull),
+    run(env, "UPDATE player_races SET s_wins=0, s_losses=0, season_peak=mmr, streak=0, ranked=0, placements_left=?1", PLACEMENTS),
     run(env, `UPDATE bots SET state=1 WHERE state=0 AND mmr < 5000 AND abs(random()) % 100 < 3
         AND id NOT IN (SELECT value FROM json_each(?1))`, JSON.stringify(busy)),
     run(env, `UPDATE bots SET state=0, joined=?1 WHERE id IN (SELECT id FROM bots WHERE state=2 ORDER BY id
@@ -823,7 +845,7 @@ async function friendGame(env, p, body, now) {
   if (!row) {
     const info = { dur: clamp(Math.floor(Number(body.duration) || 0), 0, 4 * 3600), map: String(body.map || "").slice(0, 40),
       race: RACES.includes(body.my_race) ? body.my_race : "", opp_race: RACES.includes(body.opp_race) ? body.opp_race : "",
-      opp_name: String(body.opp_name || "").slice(0, 24) };
+      opp_name: String(body.opp_name || "").slice(0, 24), as: cleanRace(body.race) || "" };
     await run(env, "INSERT OR IGNORE INTO friend_games (key, p1, o1, info, created) VALUES (?,?,?,?,?)", key, p.id, outcome, JSON.stringify(info), now).run();
     return json({ status: "waiting" });
   }
@@ -842,39 +864,44 @@ async function friendGame(env, p, body, now) {
   }
   const other = await first(env, "SELECT * FROM players WHERE id=? AND banned=0", row.p1);
   if (!other) return json({ status: "expired" });
+  await loadRaces(env, other);
   const claim = await run(env, "UPDATE friend_games SET done=1, p2=? WHERE key=? AND done=0", p.id, key).run();
   if (claim.meta.changes !== 1) return json({ status: "already" });
-  const m = await getMeta(env, ["season_no", "season_key"], now);
+  const m = await getMeta(env, ["season_no", "season_key", "start_mmr"], now);
   const seasonNo = Number(m.season_no) || 0;
   const [w, l] = outcome === "win" ? [p, other] : [other, p];
   const raceOf = (x) => (x.id === other.id ? info.race : info.opp_race) || x.race;
-  const expW = expected(w.mmr, l.mmr);
+  // each side's game counts for the race they queued as; apps older than 1.7.0 do not say, so the race they played
+  const asOf = (x) => cleanRace(x.id === other.id ? info.as : body.race) || cleanRace(raceOf(x)) || "terran";
+  const ew = entryOf(w, asOf(w)), el = entryOf(l, asOf(l));
   const result = {};
-  const before = { [w.id]: w.mmr, [l.id]: l.mmr };
-  const dw = humanDelta(w, l.mmr, true, seasonNo);
-  const dl = humanDelta(l, w.mmr, false, seasonNo);
-  for (const [x, won, delta, opp] of [[w, true, dw, l], [l, false, dl, w]]) {
-    const placement = x.placements_left > 0, streakBefore = x.streak;
-    x.mmr = Math.max(800, x.mmr + delta);
-    bump(x, won, now);
-    x.best_streak = Math.max(x.best_streak, x.streak);
-    if (placement) { x.placements_left -= 1; if (x.placements_left === 0) { x.ranked = 1; x.season_peak = x.mmr; } }
-    if (x.ranked) { x.peak = Math.max(x.peak, x.mmr); x.season_peak = Math.max(x.season_peak, x.mmr); }
+  const before = { [w.id]: ew.mmr, [l.id]: el.mmr };
+  const dw = humanDelta(ew, el.mmr, true, seasonNo);
+  const dl = humanDelta(el, ew.mmr, false, seasonNo);
+  for (const [x, e, won, delta, opp] of [[w, ew, true, dw, l], [l, el, false, dl, w]]) {
+    const placement = e.placements_left > 0, streakBefore = e.streak;
+    e.mmr = Math.max(800, e.mmr + delta);
+    bump(e, won, now);
+    e.best_streak = Math.max(e.best_streak, e.streak);
+    if (placement) { e.placements_left -= 1; if (e.placements_left === 0) { e.ranked = 1; e.season_peak = e.mmr; } }
+    if (e.ranked) { e.peak = Math.max(e.peak, e.mmr); e.season_peak = Math.max(e.season_peak, e.mmr); }
     addRecord(x, won, raceOf(opp), info.map);
     const earned = progress(x, { won, race: raceOf(x), dur: info.dur, placement, friend: true, oppAbove: before[opp.id] - before[x.id], streakBefore,
-      seasonKey: m.season_key }, now);
-    result[String(x.id)] = { before: before[x.id], after: x.mmr, delta: x.mmr - before[x.id], placement, placements_left: x.placements_left,
-      ranked: !!x.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] }, progress: earned };
+      seasonKey: m.season_key }, now, e);
+    syncMirror(x);
+    result[String(x.id)] = { race: e.race, before: before[x.id], after: e.mmr, delta: e.mmr - before[x.id], placement, placements_left: e.placements_left,
+      ranked: !!e.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] }, progress: earned };
   }
-  for (const x of [w, l]) result[String(x.id)].opp.after = (x.id === w.id ? l : w).mmr;
+  for (const x of [w, l]) result[String(x.id)].opp.after = (x.id === w.id ? el : ew).mmr;
   info.result = result;
   const upd = (x) => run(env, `UPDATE players SET mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?, best_streak=?,
       placements_left=?, ranked=?, rec=? WHERE id=?`, x.mmr, x.peak, x.season_peak, x.wins, x.losses, x.s_wins, x.s_losses, x.streak,
     x.best_streak, x.placements_left, x.ranked, JSON.stringify(x.rec), x.id);
   await batch(env, [
+    saveEntry(env, w.id, ew), saveEntry(env, l.id, el),
     upd(w), upd(l),
     gameInsert(env, [[now, -w.id, -l.id, -w.id, info.map, info.dur, r1(before[w.id]), r1(before[l.id]), r1(dw), "friend game",
-      raceOf(w), raceOf(l), r1(w.mmr), r1(l.mmr), w.name, l.name, null]]),
+      raceOf(w), raceOf(l), r1(ew.mmr), r1(el.mmr), w.name, l.name, null]]),
     run(env, "UPDATE friend_games SET info=? WHERE key=?", JSON.stringify(info), key),
     run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
   ]);
@@ -917,12 +944,59 @@ async function auth(env, req) {
   if (!m) return null;
   const p = await first(env, "SELECT * FROM players WHERE id=?", Number(m[1]));
   if (!p || p.banned || p.token !== (await sha(m[2]))) return null;
+  await loadRaces(env, p);
   return p;
 }
+
+// ---- per-race ratings. A player has one rating for each race they queue as (Random is a race of its
+// own). Each has its own MMR, placements, streak and record, and its own row on the ladder. Ratings
+// start on the ladder's starting MMR with full-size placements the first time they are played.
+const RACE_KEYS = ["terran", "zerg", "protoss", "random"];
+const cleanRace = (r) => (RACE_KEYS.includes(r) ? r : null);
+const ENTRY_COLS = ["mmr", "peak", "season_peak", "wins", "losses", "s_wins", "s_losses", "streak", "best_streak",
+  "placements_left", "ranked", "last_played"];
+const freshEntry = (race) => ({ race, mmr: ENTRY_START, peak: 0, season_peak: 0, wins: 0, losses: 0, s_wins: 0, s_losses: 0,
+  streak: 0, best_streak: 0, placements_left: PLACEMENTS, ranked: 0, last_played: 0 });
+async function loadRaces(env, p) {
+  p.races = {};
+  const q = () => all(env, "SELECT * FROM player_races WHERE player_id=?", p.id);
+  let rows;
+  try { rows = await q(); } catch (e) {
+    // a request that lands between an update going live and the next minute's tick: upgrade first
+    if (!String(e && e.message).includes("no such table")) throw e;
+    await getMeta(env, ["sim_time"], Date.now() / 1000);
+    rows = await q();
+  }
+  for (const r of rows) p.races[r.race] = r;
+  return p.races;
+}
+function entryOf(p, race) {
+  p.races ||= {};
+  return (p.races[race] ||= freshEntry(race));
+}
+// The rating columns on players stand for the player as a whole (friends lists, Pro Cup checks and
+// apps older than 1.7.0): the best ranked race, career totals summed over every race.
+function syncMirror(p) {
+  const es = Object.values(p.races || {}).filter((e) => e.wins + e.losses > 0 || e.ranked);
+  if (!es.length) return;
+  const ranked = es.filter((e) => e.ranked);
+  const best = (ranked.length ? ranked : es).reduce((a, b) => (b.mmr > a.mmr ? b : a));
+  const sum = (k) => es.reduce((t, e) => t + (e[k] || 0), 0);
+  Object.assign(p, { mmr: best.mmr, peak: Math.max(...es.map((e) => e.peak || 0)), season_peak: best.season_peak, wins: sum("wins"),
+    losses: sum("losses"), s_wins: sum("s_wins"), s_losses: sum("s_losses"), streak: best.streak,
+    best_streak: Math.max(p.best_streak || 0, ...es.map((e) => e.best_streak || 0)), placements_left: best.placements_left,
+    ranked: ranked.length ? 1 : 0 });
+}
+const saveEntry = (env, pid, e) => run(env, `INSERT INTO player_races (player_id, race, ${ENTRY_COLS.join(",")}) VALUES (?,?,${ENTRY_COLS.map(() => "?").join(",")})
+    ON CONFLICT(player_id, race) DO UPDATE SET ${ENTRY_COLS.map((c) => `${c}=excluded.${c}`).join(",")}`,
+  pid, e.race, ...ENTRY_COLS.map((c) => (c === "ranked" ? (e.ranked ? 1 : 0) : e[c] ?? 0)));
+const entryOut = (e) => ({ race: e.race, mmr: e.mmr, peak: e.peak, season_peak: e.season_peak, wins: e.wins, losses: e.losses,
+  s_wins: e.s_wins, s_losses: e.s_losses, streak: e.streak, best_streak: e.best_streak, placements_left: e.placements_left, ranked: !!e.ranked });
 const mine = (p) => ({ id: p.id, code: p.code, name: p.name, race: p.race, mmr: p.mmr, peak: p.peak, season_peak: p.season_peak,
   wins: p.wins, losses: p.losses, s_wins: p.s_wins, s_losses: p.s_losses, streak: p.streak, best_streak: p.best_streak,
   placements_left: p.placements_left, ranked: !!p.ranked, created: p.created, region: p.region || "NA", linked: !!p.webhook,
-  avatar: p.avatar || 0, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}) });
+  avatar: p.avatar || 0, rec: typeof p.rec === "string" ? safeParse(p.rec) : (p.rec || {}),
+  races: Object.fromEntries(RACE_KEYS.map((r) => [r, entryOut((p.races || {})[r] || freshEntry(r))])) });
 
 // ------------------------------------------------------------------ progress: XP, levels, achievements, titles
 // Everything lives in the player's own record (rec.prog), so it costs no extra rows. XP comes from
@@ -983,7 +1057,7 @@ function progOf(p) {
 function grant(g, id, now, fresh) { if (ACH[id] && !g.ach[id]) { g.ach[id] = Math.floor(now); if (fresh) fresh.push(id); } }
 // One rated game for one player. ev: { won, race, dur, placement, friend, oppAbove, streakBefore, seasonKey }.
 // Call it after the player's MMR, record and streak have been updated. Returns what this game earned.
-function progress(p, ev, now) {
+function progress(p, ev, now, r = p) {
   const g = progOf(p);
   const before = levelOf(g.xp).level, raceBefore = levelOf(g.rx[ev.race] || 0).level;
   const parts = [["Game played", 100]];
@@ -999,10 +1073,10 @@ function progress(p, ev, now) {
   if (ev.won) g.w += 1;
   const fresh = [];
   if (g.w >= 1) grant(g, "first_win", now, fresh);
-  if (p.ranked) grant(g, "placed", now, fresh);
+  if (r.ranked) grant(g, "placed", now, fresh);
   for (const n of [10, 50, 100, 250]) if (g.w >= n) grant(g, "wins_" + n, now, fresh);
   if (g.g >= 100) grant(g, "games_100", now, fresh);
-  for (const n of [3, 5, 8]) if (p.streak >= n) grant(g, "streak_" + n, now, fresh);
+  for (const n of [3, 5, 8]) if (r.streak >= n) grant(g, "streak_" + n, now, fresh);
   if (ev.won && ev.oppAbove >= 300) grant(g, "giant", now, fresh);
   if (ev.won && ev.streakBefore <= -3) grant(g, "comeback", now, fresh);
   if (ev.won && ev.dur > 0 && ev.dur < 300) grant(g, "quick", now, fresh);
@@ -1010,14 +1084,14 @@ function progress(p, ev, now) {
   if (RACES.every((r) => g.rw[r] > 0)) grant(g, "triple", now, fresh);
   if (ev.won && ev.friend) grant(g, "friend_win", now, fresh);
   let league = null;
-  if (p.ranked) {
-    league = leagueKey(p.mmr);
+  if (r.ranked) {
+    league = leagueKey(r.mmr);
     const at = LEAGUE_KEYS.indexOf(league);
     for (let i = 2; i <= at; i++) grant(g, "league_" + LEAGUE_KEYS[i], now, fresh);
     // the best league reached in each act is kept as that act's badge
     const best = g.acts[ev.seasonKey];
-    if (ev.seasonKey && (!best || at > LEAGUE_KEYS.indexOf(best.league) || (best.league === league && p.mmr > best.mmr))) {
-      g.acts[ev.seasonKey] = { league, mmr: Math.round(p.mmr) };
+    if (ev.seasonKey && (!best || at > LEAGUE_KEYS.indexOf(best.league) || (best.league === league && r.mmr > best.mmr))) {
+      g.acts[ev.seasonKey] = { league, mmr: Math.round(r.mmr), race: r.race || ev.race };
     }
   }
   const after = levelOf(g.xp).level;
@@ -1079,18 +1153,21 @@ async function queue(env, p, body, now) {
   for (const g of st.live || []) { busy.add(g.a); busy.add(g.b); }
   const online = new Set(Object.keys(st.sessions || {}).map(Number));
   const exclude = new Set([...(body.exclude || []).map(Number), ...safeParse(p.last_opps).slice(-6)]);
+  // the rating of the race you queue as decides who you meet (apps older than 1.7.0 do not say: their profile race)
+  const race = cleanRace(body.race) || cleanRace(p.race) || "terran";
+  const mmr = entryOf(p, race).mmr;
   const [cands, held] = await batch(env, [
-    run(env, "SELECT * FROM bots WHERE state=0 ORDER BY abs(mmr - ?1) LIMIT 160", p.mmr),
+    run(env, "SELECT * FROM bots WHERE state=0 ORDER BY abs(mmr - ?1) LIMIT 160", mmr),
     run(env, "SELECT bot_id FROM holds WHERE until > ?1 AND player_id != ?2", now, p.id),
   ]);
   for (const h of held.results) busy.add(h.bot_id);
   for (const b of cands.results) b.est = est(b);
-  const free = cands.results.filter((b) => !busy.has(b.id) && !exclude.has(b.id)).sort((x, y) => Math.abs(x.est - p.mmr) - Math.abs(y.est - p.mmr));
+  const free = cands.results.filter((b) => !busy.has(b.id) && !exclude.has(b.id)).sort((x, y) => Math.abs(x.est - mmr) - Math.abs(y.est - mmr));
   if (!free.length) return fail(503, "Nobody is free to play right now. Try again in a moment.");
   let pool = [];
-  for (let w = 90; w <= 900 && pool.length < 3; w += 60) pool = free.filter((b) => online.has(b.id) && Math.abs(b.est - p.mmr) <= w);
+  for (let w = 90; w <= 900 && pool.length < 3; w += 60) pool = free.filter((b) => online.has(b.id) && Math.abs(b.est - mmr) <= w);
   if (pool.length < 3) pool = free.slice(0, 8);
-  const weights = pool.map((b) => 1 / (40 + Math.abs(b.est - p.mmr)));
+  const weights = pool.map((b) => 1 / (40 + Math.abs(b.est - mmr)));
   for (let attempt = 0; attempt < 4 && pool.length; attempt++) {
     let roll = Math.random() * weights.reduce((a, b) => a + b, 0), idx = 0;
     while (idx < pool.length - 1 && (roll -= weights[idx]) > 0) idx += 1;
@@ -1100,14 +1177,15 @@ async function queue(env, p, body, now) {
     let luck = gauss(0, 80);
     if (r < 0.07) luck -= uniform(200, 450); else if (r > 0.955) luck += uniform(120, 260);
     const level = Math.round(clamp(strength(b) + b.form + luck + (b.streak < 0 ? -Math.min(-b.streak, 5) * 14 * b.tilt : 0), 1200, 6500));
-    const info = { mode: body.mode === "unranked" ? "unranked" : "ranked", level, bot_race: raceFor(b), bot_name: b.name };
+    const info = { mode: body.mode === "unranked" ? "unranked" : "ranked", level, bot_race: raceFor(b), bot_name: b.name, race,
+      client_race: !!cleanRace(body.race) };
     const res = await batch(env, [
       run(env, "DELETE FROM holds WHERE player_id=?1", p.id),
       run(env, "INSERT OR IGNORE INTO holds (bot_id, player_id, created, until, info) VALUES (?,?,?,?,?)", b.id, p.id, now, now + 5400, JSON.stringify(info)),
     ]);
     if (res[1].meta.changes === 1) {
       const { skill, pot, learn, perf, form, trend, est: e, ...pub } = b;
-      return json({ bot: { ...pub, rec: safeParse(b.rec), ranked: isRanked(b), est: Math.round(e) }, level, bot_race: info.bot_race, mode: info.mode });
+      return json({ bot: { ...pub, rec: safeParse(b.rec), ranked: isRanked(b), est: Math.round(e) }, level, bot_race: info.bot_race, mode: info.mode, race });
     }
     pool.splice(idx, 1); weights.splice(idx, 1);      // someone else got that bot a moment ago
   }
@@ -1135,17 +1213,22 @@ async function result(env, p, body, now, ctx) {
   const won = outcome === "win";
   const map = MAPS.includes(body.map) ? body.map : String(body.map || "").slice(0, 40);
   const myRace = RACES.includes(body.my_race) ? body.my_race : (RACES.includes(p.race) ? p.race : "terran");
-  const before = p.mmr, bBefore = b.mmr;
-  const placement = p.placements_left > 0;
-  const oppEst = est(b), streakBefore = p.streak;
-  const delta = humanDelta(p, oppEst, won, seasonNo);
-  p.mmr = Math.max(800, p.mmr + delta);
-  bump(p, won, now);
-  p.best_streak = Math.max(p.best_streak, p.streak);
-  if (placement) { p.placements_left -= 1; if (p.placements_left === 0) { p.ranked = 1; p.season_peak = p.mmr; } }
-  if (p.ranked) { p.peak = Math.max(p.peak, p.mmr); p.season_peak = Math.max(p.season_peak, p.mmr); }
+  // the rating this game counts for: the race queued as (Random included). Apps older than 1.7.0 do
+  // not say which race they queued as, so for them it is the race they played.
+  const race = info.client_race ? cleanRace(info.race) || myRace : RACES.includes(body.my_race) ? body.my_race : cleanRace(info.race) || myRace;
+  const e = entryOf(p, race);
+  const before = e.mmr, bBefore = b.mmr;
+  const placement = e.placements_left > 0;
+  const oppEst = est(b), streakBefore = e.streak;
+  const delta = humanDelta(e, oppEst, won, seasonNo);
+  e.mmr = Math.max(800, e.mmr + delta);
+  bump(e, won, now);
+  e.best_streak = Math.max(e.best_streak, e.streak);
+  if (placement) { e.placements_left -= 1; if (e.placements_left === 0) { e.ranked = 1; e.season_peak = e.mmr; } }
+  if (e.ranked) { e.peak = Math.max(e.peak, e.mmr); e.season_peak = Math.max(e.season_peak, e.mmr); }
   addRecord(p, won, info.bot_race, map);
-  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key }, now);
+  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key }, now, e);
+  syncMirror(p);
   const opps = [...safeParse(p.last_opps), b.id].slice(-10);
   // the bot's side of the same game
   b.mmr = clamp(b.mmr + botDelta(b, before, !won, seasonNo), 600, BOT_MMR_MAX);
@@ -1155,6 +1238,7 @@ async function result(env, p, body, now, ctx) {
   practice(b, !won);
   const stats = body.stats ? JSON.stringify(body.stats).slice(0, 6000) : null;
   await batch(env, [
+    saveEntry(env, p.id, e),
     run(env, `UPDATE players SET mmr=?, peak=?, season_peak=?, wins=?, losses=?, s_wins=?, s_losses=?, streak=?, best_streak=?,
         placements_left=?, ranked=?, last_opps=?, rec=?, status='{}', last_seen=? WHERE id=?`,
       p.mmr, p.peak, p.season_peak, p.wins, p.losses, p.s_wins, p.s_losses, p.streak, p.best_streak, p.placements_left,
@@ -1163,11 +1247,11 @@ async function result(env, p, body, now, ctx) {
         last_played=?, rec=? WHERE id=?`,
       b.skill, b.pot, b.mmr, b.peak, b.season_peak, b.wins, b.losses, b.s_wins, b.s_losses, b.streak, now, JSON.stringify(b.rec), b.id),
     gameInsert(env, [[now, -p.id, b.id, won ? -p.id : b.id, map, dur, r1(before), r1(bBefore), r1(delta), String(body.note || "").slice(0, 40),
-      myRace, info.bot_race, r1(p.mmr), r1(b.mmr), p.name, b.name, stats]]),
+      myRace, info.bot_race, r1(e.mmr), r1(b.mmr), p.name, b.name, stats]]),
     release,
     run(env, "DELETE FROM meta WHERE key IN ('ladder','roster')"),
   ]);
-  return json({ counted: true, before, after: p.mmr, delta, placement, placements_left: p.placements_left, ranked: !!p.ranked,
+  return json({ counted: true, race, before, after: e.mmr, delta, placement, placements_left: e.placements_left, ranked: !!e.ranked,
     bot: { before: bBefore, after: b.mmr }, progress: earned, me: mine(p) });
 }
 
@@ -1201,10 +1285,12 @@ async function ladder(env, now) {
   }
   const row = await first(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr),s_wins,s_losses,streak,region)) AS j FROM (
       SELECT id, name, clan, country, race, mmr, s_wins, s_losses, streak, ${BOT_REGION} AS region FROM bots WHERE state=0 AND s_wins+s_losses>=${PLACEMENTS}
-      UNION ALL SELECT -id, name, '', country, race, mmr, s_wins, s_losses, streak, region FROM players WHERE ranked=1 AND banned=0
+      UNION ALL SELECT -p.id, p.name, '', p.country, pr.race, pr.mmr, pr.s_wins, pr.s_losses, pr.streak, p.region
+        FROM player_races pr JOIN players p ON p.id=pr.player_id WHERE pr.ranked=1 AND p.banned=0
       ORDER BY mmr DESC)`);
   const counts = await first(env, "SELECT (SELECT COUNT(*) FROM bots WHERE state=0) AS bots, (SELECT COUNT(*) FROM players WHERE banned=0) AS players");
-  // rows: [id (negative = human), name, clan, country, race, mmr, season wins, season losses, streak, region], best first
+  // rows: [id (negative = human), name, clan, country, race, mmr, season wins, season losses, streak, region], best first.
+  // A human has one row for each race they are ranked with (race is terran, zerg, protoss or random).
   const body = `{"at":${Math.floor(now)},"total":${counts.bots + counts.players},"rows":${row.j}}`;
   await setMeta(env, "ladder", body).run();
   return json(body);
@@ -1214,19 +1300,24 @@ async function ladder(env, now) {
 // rebuilt at most once a minute. Bot rows:
 // [id,name,clan,country,race,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt,region]
 // Human rows: [id (negative),name,race,country,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,ranked,last_seen,placements_left,region]
+// (a human row stands for the player's best ranked race). Race rows, one per race a human has played:
+// [id (negative),race,mmr,s_wins,s_losses,streak,wins,losses,peak,season_peak,ranked,placements_left]
 async function roster(env, now) {
   const m = await getMeta(env, ["roster"], now).catch(() => ({}));
   if (m.roster) {
     const at = Number(m.roster.slice(6, m.roster.indexOf(",")));
     if (now - at < 120) return json(m.roster);
   }
-  const [bots, humans] = await batch(env, [
+  const [bots, humans, races] = await batch(env, [
     run(env, `SELECT json_group_array(json_array(id,name,clan,country,race,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
         round(season_peak),style,manner,gg,activity,fav_map,joined,bg,arc,talk,panic,tilt,${BOT_REGION})) AS j FROM bots WHERE state=0`),
     run(env, `SELECT json_group_array(json_array(-id,name,race,country,round(mmr,1),s_wins,s_losses,streak,wins,losses,round(peak),
         round(season_peak),ranked,last_seen,placements_left,region)) AS j FROM players WHERE banned=0`),
+    run(env, `SELECT json_group_array(json_array(-pr.player_id,pr.race,round(pr.mmr,1),pr.s_wins,pr.s_losses,pr.streak,pr.wins,pr.losses,
+        round(pr.peak),round(pr.season_peak),pr.ranked,pr.placements_left)) AS j FROM player_races pr JOIN players p ON p.id=pr.player_id
+        WHERE p.banned=0`),
   ]);
-  const body = `{"at":${Math.floor(now)},"bots":${bots.results[0].j},"humans":${humans.results[0].j}}`;
+  const body = `{"at":${Math.floor(now)},"bots":${bots.results[0].j},"humans":${humans.results[0].j},"races":${races.results[0].j}}`;
   await setMeta(env, "roster", body).run();
   return json(body);
 }
@@ -1240,7 +1331,11 @@ async function profile(env, id) {
   const games = await all(env, `SELECT id,ts,a,b,winner,map,dur,a_mmr,b_mmr,delta,note,a_race,b_race,a_after,b_after,a_name,b_name
       FROM games WHERE a=?1 OR b=?1 ORDER BY ts DESC LIMIT 60`, id);
   who.rec = safeParse(who.rec);
-  if (human) { who.id = id; who.status = safeParse(who.status); who.ranked = !!who.ranked; if (!who.ranked) who.mmr = null; }
+  if (human) {
+    who.id = id; who.status = safeParse(who.status); who.ranked = !!who.ranked; if (!who.ranked) who.mmr = null;
+    who.races = {};
+    for (const e of await all(env, "SELECT * FROM player_races WHERE player_id=?", -id)) who.races[e.race] = entryOut(e);
+  }
   else { who.ranked = isRanked(who); if (!who.ranked) who.mmr = null; }
   return json({ who, human, games });
 }
