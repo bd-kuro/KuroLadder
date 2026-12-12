@@ -618,3 +618,8 @@ class DotaLadder:
                 out["channel"] = channel
                 out["messages"] = S.chat_view(channel, after)
             return out
+
+    def learn_view(self):
+        from . import learn
+        with self.lock:
+            return learn.view(self.stats_view(), self.profile_view())

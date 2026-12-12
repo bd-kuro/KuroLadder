@@ -61,7 +61,7 @@ const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</spa
 /* ---------------------------------------------------------------- navigation */
 // one section per game, then the things that belong to the app as a whole
 const NAV = [["", "StarCraft II"], ["play", "Play"], ["ladder", "Ladder"], ["chat", "Chat"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"],
-  ["", "Dota 2"], ["dota", "Play"], ["dladder", "Ladder"], ["dchat", "Chat"], ["dfriends", "Friends"], ["dmatches", "Matches"], ["dstats", "Stats"], ["dcups", "Tournaments"], ["dprofile", "Profile"],
+  ["", "Dota 2"], ["dota", "Play"], ["dladder", "Ladder"], ["dchat", "Chat"], ["dfriends", "Friends"], ["dmatches", "Matches"], ["dstats", "Stats"], ["dlearn", "Learn"], ["dcups", "Tournaments"], ["dprofile", "Profile"],
   ["", "KuroLadder"], ["inbox", "Inbox"], ["settings", "Settings"]];
 const NAV_ALSO = { match: "matches", event: "events", dmatch: "dmatches", dbot: "dladder", bfriends: "chat" };      // pages that light up another entry
 function drawRail() {
@@ -90,7 +90,7 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, dchat: pageDotaChat, dfriends: pageDotaFriends, dcups: pageDotaCups, chat: pageSc2Chat, bfriends: pageSc2BotFriends, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, dchat: pageDotaChat, dfriends: pageDotaFriends, dcups: pageDotaCups, dlearn: pageDotaLearn, chat: pageSc2Chat, bfriends: pageSc2BotFriends, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
     if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
     else maybeTurnedPro();
@@ -1197,7 +1197,21 @@ async function pageDotaStats() {
   const tile = (v, k) => `<div class="tile"><div class="v num">${v}</div><div class="k">${k}</div></div>`;
   $("#page").innerHTML = `<h1>Dota 2 stats</h1><p class="sub">Your own numbers, read from the replays of the games you played here.</p>
     <div class="tiles mb">${tile(s.games, "games")}${tile(pct(s.wins, s.losses), "win rate")}${tile(s.games ? `${a.k} / ${a.d} / ${a.a}` : "–", "average K/D/A")}${tile(s.games ? a.gpm : "–", "gold per minute")}${tile(a.lh10 == null ? "–" : a.lh10, "last hits at 10:00")}${tile(s.games ? fmtDur(a.dur) : "–", "average game")}</div>
-    <div class="grid g2">${dotaSplit("By hero", "Hero", s.heroes)}${dotaSplit("By role", "Role", s.roles)}</div>`;
+    <div class="grid g2">${dotaSplit("By hero", "Hero", s.heroes)}${dotaSplit("By role", "Role", s.roles)}</div><div id="dcompare" class="mt"></div>`;
+  try { const L = await api("dota_learn"); if ($("#dcompare")) $("#dcompare").innerHTML = dotaCompare(L); } catch (e) { /* no reference */ }
+}
+const dotaCompare = (L) => `<div class="panel" style="overflow-x:auto"><h2>How you compare <span class="small muted">position ${L.role}, medians from real ranked games</span></h2>
+    <table><thead><tr><th></th><th class="r">You</th>${L.compare[0].medals.map((m) => `<th class="r">${m.name}</th>`).join("")}</tr></thead><tbody>
+    ${L.compare.map((r) => `<tr><td><b>${r.label}</b>${r.like ? ` <span class="small muted">closest to ${r.like}</span>` : ""}</td><td class="r num"><b>${r.you == null ? "–" : r.you}</b></td>${r.medals.map((m) => `<td class="r num muted">${m.v == null ? "–" : m.v}</td>`).join("")}</tr>`).join("")}</tbody></table>
+    <div class="small muted mt8">${esc(L.source)}. Games read per medal: ${Object.entries(L.sample).map(([k, n]) => k + " " + n).join(", ")}.</div></div>`;
+async function pageDotaLearn() {
+  if (!(await dotaReady())) return;
+  const L = await api("dota_learn");
+  const bench = (key) => { const r = L.compare.find((x) => x.key === key); return r ? `<div class="small muted mt8">Real medians, position ${L.role}: ${r.medals.map((m) => `${m.name} <b>${m.v}</b>`).join(" · ")}${r.you != null ? ` · you <b style="color:var(--red2)">${r.you}</b>` : ""}</div>` : ""; };
+  $("#page").innerHTML = `<h1>Learn Dota 2</h1><p class="sub">A short course for someone new, with real numbers from ranked games at every medal.</p>
+    ${L.focus ? `<div class="banner violet"><span><b>Work on this next:</b> ${esc(L.focus.text)}</span><button class="btn" onclick="document.getElementById('les-${L.focus.lesson}').scrollIntoView({behavior:'smooth'})">Show me</button></div>` : L.games ? "" : `<div class="banner"><span>Play a game and this page starts comparing your numbers with each medal.</span></div>`}
+    ${L.lessons.map((l, i) => `<div class="panel mt" id="les-${l.id}"><h2>${i + 1}. ${esc(l.title)}</h2>${l.text.map((t) => `<p>${esc(t)}</p>`).join("")}${l.metric ? bench(l.metric) : ""}</div>`).join("")}
+    <div class="mt">${dotaCompare(L)}</div>`;
 }
 async function pageDotaProfile() {
   const v = await dotaReady(); if (!v) return;

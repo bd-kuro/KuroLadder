@@ -275,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
             return dota().social_view(q.get("channel") or None, int(q.get("after", 0) or 0))
         if name == "dota_cup":
             return dota().cups.view()
+        if name == "dota_learn":
+            return dota().learn_view()
         if name == "sc2_social":
             if q.get("bot"):
                 return sc2_social().bot_state(int(q["bot"]))
