@@ -273,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             return dota().stats_view()
         if name == "dota_social":
             return dota().social_view(q.get("channel") or None, int(q.get("after", 0) or 0))
+        if name == "dota_cup":
+            return dota().cups.view()
         if name == "sc2_social":
             if q.get("bot"):
                 return sc2_social().bot_state(int(q["bot"]))
@@ -365,6 +367,17 @@ class Handler(BaseHTTPRequestHandler):
             return dict(event=L.leave_event())
         if name == "dota_onboard":
             return dota().onboard(b.get("name") or L.player().get("name"), b.get("start"))
+        if name == "dota_cup":
+            C = dota().cups
+            what = b.get("what")
+            if what == "enter":
+                return C.enter()
+            if what == "play":
+                C.play()
+                return C.view()
+            if what == "leave":
+                return C.leave()
+            raise ValueError("Unknown action.")
         if name == "sc2_social":
             return sc2_social().do(b.get("what"), channel=b.get("channel"), text=b.get("text"), id=b.get("id"))
         if name == "dota_social":

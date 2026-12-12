@@ -312,3 +312,14 @@ tr.dropzone td { color: var(--mute); }
 .chat .cl .cn.me { color: var(--red2); }
 .chat .cform { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
 .chat .cform input { flex: 1; }
+
+/* Dota cup bracket */
+.dbracket { display: flex; gap: 26px; align-items: center; overflow-x: auto; }
+.dbracket .bcol { display: flex; flex-direction: column; gap: 14px; justify-content: space-around; min-width: 200px; }
+.dbracket .bm { border: 1px solid var(--line); background: var(--panel2); }
+.dbracket .bt { padding: 7px 10px; font-weight: 700; color: var(--mute); border-bottom: 1px solid var(--line); }
+.dbracket .bt:last-child { border-bottom: 0; }
+.dbracket .bt.mine { color: var(--red2); }
+.dbracket .bt.won { color: var(--text); background: #ffffff08; }
+.dbracket .bt.mine.won { color: var(--red2); }
+.dbracket .bt.lost { opacity: .45; }

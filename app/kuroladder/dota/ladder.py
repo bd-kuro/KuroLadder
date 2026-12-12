@@ -19,6 +19,7 @@ from ..roster import make_name
 from . import SCRIPT_VERSION, setup, sim as dsim, watch
 from ..social import DB as _DB
 from .social import Social
+from .cup import Cups
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEROES = json.load(open(os.path.join(HERE, "heroes.json"), encoding="utf-8"))
@@ -103,6 +104,7 @@ class DotaLadder:
         self._make_roster()
         self.sim = dsim.Sim(self.db)
         self.social = Social(self)
+        self.cups = Cups(self)
         self.current = None
         self.gsi = None
         self.dota_root = None
@@ -225,7 +227,7 @@ class DotaLadder:
         rows.sort(key=lambda b: abs(b["mmr"] - mmr) // 150)
         return rows[:n]
 
-    def find_match(self):
+    def find_match(self, fixed=None):
         with self.lock:
             p = self.player()
             if not p:
@@ -235,18 +237,25 @@ class DotaLadder:
             if not self.find_dota():
                 raise ValueError("Dota 2 was not found on this PC.")
             rng = random.Random()
-            party = [self.sim.bots[i] for i in self.social.hold() if i in self.sim.bots]
+            if fixed is None and (self.cups.current() or {}).get("done") is False:
+                raise ValueError("You're in a cup. Play your cup game from the Tournaments page, or leave the cup.")
+            party = [self.sim.bots[i] for i in (fixed["team"] if fixed else self.social.hold()) if i in self.sim.bots]
+            foes = [self.sim.bots[i] for i in fixed["enemy"] if i in self.sim.bots] if fixed else []
             mmr = (p["mmr"] + sum(b["mmr"] for b in party)) / (1 + len(party))          # a party is matched on its average
-            used, heroes = {b["id"] for b in party}, set()
+            used, heroes = {b["id"] for b in party + foes}, set()
             team, enemy = [], []
             my_role = p.get("role", 2)
             seats = {}                                   # role -> party member: their own role if it is free, else the next free one
             for b in party:
                 free = [x for x in sorted(ROLES) if x != my_role and x not in seats]
                 seats[b["role"] if b["role"] in free else free[0]] = b
+            eseats = {}
+            for b in foes:
+                free = [x for x in sorted(ROLES) if x not in eseats]
+                eseats[b["role"] if b["role"] in free else free[0]] = b
 
             def pick(role, side):
-                b = seats.get(role) if side is team else None
+                b = seats.get(role) if side is team else eseats.get(role)
                 b = b or self._bots_near(mmr + rng.gauss(0, 120), role, 1, used, rng)[0]
                 used.add(b["id"])
                 pool = [h for h in b["pool"] if h not in heroes] or \
@@ -263,8 +272,9 @@ class DotaLadder:
             avg_enemy = sum(b["mmr"] for b in enemy) / 5
             enemy_skill = sum(b["skill"] for b in enemy) / 5
             self.current = dict(phase="found", lineup_id="KL-" + secrets.token_hex(4), ts=time.time(), team=team, enemy=enemy,
-                                my_role=p.get("role", 2), avg_team=(sum(b["mmr"] for b in team) + mmr) / 5, avg_enemy=avg_enemy,
-                                difficulty=lobby_difficulty(enemy_skill), placement=p.get("placements_left", 0) > 0)
+                                my_role=p.get("role", 2), avg_team=(sum(b["mmr"] for b in team) + p["mmr"]) / 5, avg_enemy=avg_enemy,
+                                difficulty=lobby_difficulty(enemy_skill), placement=p.get("placements_left", 0) > 0 and not fixed,
+                                cup=fixed["cup"] if fixed else None)
             self.social.on_found()
             return self.current_view()
 
@@ -375,8 +385,10 @@ class DotaLadder:
         me = self._my_stats(r["players"], c)
         before = p["mmr"]
         delta = 0.0
-        placement = p.get("placements_left", 0) > 0
-        if won is not None:
+        placement = p.get("placements_left", 0) > 0 and not c.get("cup")
+        if won is not None and c.get("cup"):
+            self.cups.on_result(won)                    # a cup game: nobody's MMR moves
+        elif won is not None:
             games = p.get("games", 0)
             k = 180 if placement else 50 if games < 20 else 30
             delta = round(k * ((1.0 if won else 0.0) - expected(c["avg_team"], c["avg_enemy"])), 1)
@@ -397,7 +409,7 @@ class DotaLadder:
             self.sim.save()
             self.social.after_match([b["id"] for b in c["team"]], [b["id"] for b in c["enemy"]], won, me, hero_name(me.get("hero") or ""))
         outcome = "void" if won is None else ("win" if won else "loss")
-        lineup = {k: c[k] for k in ("lineup_id", "team", "enemy", "my_role", "avg_team", "avg_enemy", "difficulty")}
+        lineup = {k: c.get(k) for k in ("lineup_id", "team", "enemy", "my_role", "avg_team", "avg_enemy", "difficulty", "cup")}
         cur = self.db.execute("INSERT INTO matches (ts,status,outcome,mmr_before,mmr_after,delta,placement,duration,hero,role,lineup,result,reason) "
                               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               (time.time(), status, outcome, before, p["mmr"], delta, int(placement), r.get("duration_s"),
@@ -432,7 +444,7 @@ class DotaLadder:
             return None
         out = dict(phase=c["phase"], lineup_id=c["lineup_id"], team=self._side_view(c["team"]), enemy=self._side_view(c["enemy"]),
                    my_role=c["my_role"], my_role_name=ROLES[c["my_role"]], difficulty=c["difficulty"], placement=c["placement"],
-                   avg_enemy=medal_label(c["avg_enemy"]), result_id=c.get("result_id"), reason=c.get("reason", ""),
+                   cup=c.get("cup"), avg_enemy=medal_label(c["avg_enemy"]), result_id=c.get("result_id"), reason=c.get("reason", ""),
                    installed=c.get("installed"))
         if self.gsi and c["phase"] in ("launching", "playing"):
             with self.gsi.lock:
@@ -441,7 +453,7 @@ class DotaLadder:
         return out
 
     def matches(self, limit=30):
-        rows = self.db.execute("SELECT id,ts,status,outcome,delta,placement,duration,hero,role,mmr_after FROM matches ORDER BY id DESC LIMIT ?",
+        rows = self.db.execute("SELECT id,ts,status,outcome,delta,placement,duration,hero,role,mmr_after,(lineup LIKE '%\"cup\": {%') AS cup FROM matches ORDER BY id DESC LIMIT ?",
                                (limit,)).fetchall()
         return [dict(r, hero_name=hero_name(r["hero"]), role_name=ROLES.get(r["role"], "")) for r in rows]
 
@@ -465,7 +477,7 @@ class DotaLadder:
         return dict(id=r["id"], ts=r["ts"], status=r["status"], outcome=r["outcome"], delta=r["delta"], placement=bool(r["placement"]),
                     mmr_before=r["mmr_before"], mmr_after=r["mmr_after"], duration=r["duration"], hero=r["hero"], hero_name=hero_name(r["hero"]),
                     role_name=ROLES.get(r["role"], ""), reason=r["reason"], players=players, difficulty=lineup.get("difficulty"),
-                    replay=res.get("replay"), medal_after=medal_label(r["mmr_after"]))
+                    replay=res.get("replay"), medal_after=medal_label(r["mmr_after"]), cup=lineup.get("cup"))
 
     def view(self):
         return dict(social=dict(unread=self.social.unread(), party=len(self.social.party)), profile=self.profile_view(), dota=self.dota_status(), current=self.current_view(), recent=self.matches(10),
