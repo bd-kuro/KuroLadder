@@ -1,7 +1,7 @@
 {
- "version": "1.7.0",
- "notes": "Per-race MMR.\nEvery race now has its own MMR, placements, streak and record: Terran, Zerg, Protoss, and Random as a race of its own. Pick a race under Play as and that race's rating comes to the front.\nThe first time you play a race it starts on the ladder's starting MMR with full-size placement games.\nEach race you finish placements with gets its own row on the ladder. Your profile shows all of them, and the MMR graph follows the race you play.\nYour rating so far stays with the race on your profile. Nothing is reset.\nFriend games count for the race you played, or for Random when you play as Random.",
+ "version": "1.8.0",
+ "notes": "The pro path, a living ladder, and leagues on fixed lines.\nPro circuit: Challengers (tier 2) opens once your best MMR this act reaches Diamond. Enter one Challengers Open a week; the top 4 at the act's end move up to the Pro League (tier 1), and the bottom 4 pros drop. The 16 pros play every Saturday at 20:00, and once an episode they play the Kuro World Cup. Pros wear a gold crest next to their name. The Kuro Major and Pro Cup are gone; the Kuro Cup stays.\nLeagues sit on fixed MMR lines again. Grandmaster is always the top 50; a Grandmaster under the Masters line shows as (GM) with their real league.\nTitles: act titles like E1 A2 Diamond 1, tournament titles like E1 A2 Challengers Champion and E1 KWC Champion, and E1 A2 T1 Pro.\nLadder news, an inbox, rivals, bot stories, a promotion screen, an act recap, a trophy reveal and a trophy shelf on your profile.",
  "file": "update/KuroLadder_update.zip",
- "size": 418980,
- "sha256": "cf91aaa2ba89cbfe26af1142af11a8694ccc54ae2337a280c01f244ebf5e8b0c"
+ "size": 436746,
+ "sha256": "516558fdad45581f5f0776957814f0d8dcc5aded4a6a4f807718eb4668843304"
 }

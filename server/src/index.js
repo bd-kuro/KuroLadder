@@ -66,25 +66,17 @@ const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 // least 25 when they are further away (except a win over someone far below you), and a streak of three or more in either direction makes each
 // game count for more: +15% a game, up to +60%.
 const PLACEMENT_MIN = 300, PLACEMENT_MAX = 500, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
-// ---- leagues are shares of the ladder, not fixed MMR numbers. Rank is relative: the best of a young,
-// weak ladder are still its Grandmasters, and the same league takes more skill a few acts later.
-// Counting down from the top of everyone who has finished placements: Masters is the top 11% (the
-// best 50 of them are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18% and Bronze
-// the last 20%. Those are the shares Korea's league lines give on this ladder once it has grown up.
-// The lines are worked out again every hour (every 15 minutes on the first day of an act). Until 20
-// players are ranked the old fixed lines stand in. Same rule in the app: core.lines_from.
-const DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];
-const LEAGUE_CUM = [0.80, 0.62, 0.47, 0.32, 0.11];      // share of the ladder at or above Silver, Gold, Platinum, Diamond, Masters
+// ---- leagues are fixed MMR lines (1.7.1): Korea's league lines (Blizzard's 1v1 MMR ranges, 2022
+// season 3). Cross a line and the league changes straight away. The ladder is fresh for everyone, so
+// the first to climb get there first. Grandmaster is not a line: it is always the top 50 of the
+// ladder (everyone ranked while fewer than 50 are), even if some of them are below Masters yet.
+// Same rule in the app: core.lines_from.
+const DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];   // Bronze floor, Silver, Gold, Platinum, Diamond, Masters, Masters 1 top
 const GM_SIZE = 50, LINES_MIN_PLAYERS = 20;
 function linesFrom(mmrsDesc) {
   const n = mmrsDesc.length;
-  if (n < LINES_MIN_PLAYERS) return { lines: DEFAULT_LINES.slice(), gm_n: 0, gm_cut: null, n };
-  const lines = [mmrsDesc[n - 1]];
-  for (const share of LEAGUE_CUM) lines.push(mmrsDesc[Math.max(1, Math.round(n * share)) - 1]);
-  const gmN = Math.min(GM_SIZE, Math.max(1, Math.round(n / 30)));
-  lines.push(mmrsDesc[gmN - 1]);
-  for (let i = 1; i < lines.length; i++) lines[i] = Math.max(lines[i], lines[i - 1] + 1);
-  return { lines: lines.map((v) => Math.round(v * 10) / 10), gm_n: gmN, gm_cut: Math.round(mmrsDesc[gmN - 1] * 10) / 10, n };
+  const gmN = Math.min(GM_SIZE, n);
+  return { lines: DEFAULT_LINES.slice(), gm_n: gmN, gm_cut: gmN ? Math.round(mmrsDesc[gmN - 1] * 10) / 10 : null, n };
 }
 let LINES = DEFAULT_LINES.slice(), GM_N = 0, GM_CUT = null, LINES_N = 0;
 let SR_OFFSET = 0;              // average of (MMR - skill rating) over ranked bots: turns a skill rating into "about what MMR"
@@ -808,7 +800,9 @@ async function proView(env, now) {
 
 // A human finished a tournament in their app: remember the trophy, and pro points for a Pro Cup Open.
 async function trophy(env, p, body, now) {
-  const kind = ["cup", "major", "pro"].includes(body.kind) ? body.kind : null;
+  // cup is the casual Kuro Cup; challengers, pro_league and kwc are the pro circuit (1.8 on); major and pro
+  // are the old Kuro Major and Pro Cup, still taken from apps older than 1.8
+  const kind = ["cup", "major", "pro", "challengers", "pro_league", "kwc"].includes(body.kind) ? body.kind : null;
   const place = String(body.place || "");
   if (!kind || !(place in PRO_PLACES)) return fail(400, "Unknown tournament result.");
   const rec = safeParse(p.rec);
@@ -820,7 +814,13 @@ async function trophy(env, p, body, now) {
   rec.trophy_at = now;
   p.rec = rec;
   const freshAch = [];
-  if (place === "Champion") grant(progOf(p), `${kind}_champ`, now, freshAch);
+  if (place === "Champion") {
+    const g = progOf(p);
+    grant(g, `${kind}_champ`, now, freshAch);
+    const sm = await getMeta(env, ["season_key", "season_no"], now);
+    const c = ((g.champ ||= {})[sm.season_key] ||= { no: Number(sm.season_no) || 0, won: {} });
+    c.won[kind] = (c.won[kind] || 0) + 1;
+  }
   const stmts = [run(env, "UPDATE players SET rec=? WHERE id=?", JSON.stringify(rec), p.id)];
   if (kind === "pro") {
     const m = await getMeta(env, ["season_key"], now);
@@ -887,7 +887,7 @@ async function friendGame(env, p, body, now) {
     if (e.ranked) { e.peak = Math.max(e.peak, e.mmr); e.season_peak = Math.max(e.season_peak, e.mmr); }
     addRecord(x, won, raceOf(opp), info.map);
     const earned = progress(x, { won, race: raceOf(x), dur: info.dur, placement, friend: true, oppAbove: before[opp.id] - before[x.id], streakBefore,
-      seasonKey: m.season_key }, now, e);
+      seasonKey: m.season_key, seasonNo }, now, e);
     syncMirror(x);
     result[String(x.id)] = { race: e.race, before: before[x.id], after: e.mmr, delta: e.mmr - before[x.id], placement, placements_left: e.placements_left,
       ranked: !!e.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] }, progress: earned };
@@ -1040,6 +1040,10 @@ const ACHIEVEMENTS = [
   { id: "cup_champ", name: "Cup champion", desc: "Win a Kuro Cup.", title: "Cup Champion" },
   { id: "major_champ", name: "Major champion", desc: "Win a Kuro Major.", title: "Major Champion" },
   { id: "pro_champ", name: "Pro champion", desc: "Win a Pro Cup.", title: "Pro Champion" },
+  { id: "challengers_champ", name: "Challenger", desc: "Win a Challengers Open.", title: "Challenger" },
+  { id: "turn_pro", name: "Turned pro", desc: "Make it into the Pro League.", title: "Pro" },
+  { id: "pro_league_champ", name: "Pro League champion", desc: "Win a Pro League week.", title: "Pro League Champion" },
+  { id: "kwc_champ", name: "World champion", desc: "Win the Kuro World Cup.", title: "World Champion" },
 ];
 const ACH = Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]));
 const LEAGUE_KEYS = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"];
@@ -1053,6 +1057,36 @@ function progOf(p) {
   const g = (rec.prog ||= {});
   g.xp = g.xp || 0; g.rx ||= {}; g.ach ||= {}; g.g = g.g || 0; g.w = g.w || 0; g.rw ||= {}; g.acts ||= {};
   return g;
+}
+// tier 3 (low) to 1 (high) inside a league, as the app works it out; 0 for Grandmaster
+function tierOf(mmr, league) {
+  const i = LEAGUE_KEYS.indexOf(league);
+  if (i < 0 || league === "grandmaster") return 0;
+  const lo = LINES[i], hi = LINES[i + 1];
+  const pos = (mmr - lo) / ((hi - lo) / 3);
+  return pos < 1 ? 3 : pos < 2 ? 2 : 1;
+}
+// Act titles ("E1 A2 Diamond 1") and tournament titles ("E1 A2 Kuro Cup Champion") need the act's number.
+// Badges saved before 1.7.1 only have the month, and acts are calendar months in a row, so count back.
+function actNo(key, nowKey, nowNo) {
+  const [y, m] = String(key).split("-").map(Number), [y2, m2] = String(nowKey).split("-").map(Number);
+  const back = (y2 - y) * 12 + (m2 - m);
+  return Number.isFinite(back) && back >= 0 && nowNo - back >= 0 ? nowNo - back : null;
+}
+function fillActNos(g, nowKey, nowNo) {
+  for (const [k, v] of Object.entries(g.acts || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
+  for (const [k, v] of Object.entries(g.champ || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
+  for (const [k, v] of Object.entries(g.pro || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
+}
+// The titles a player can wear besides achievement titles: "act:<month>", "champ:<month>:<kind>" and
+// "pro:<month>" (a pro in the Pro League that act).
+function titleOk(g, id) {
+  if (ACH[id]) return !!(ACH[id].title && g.ach[id]);
+  const [kind, key, ev] = String(id).split(":");
+  if (kind === "act") return !!(g.acts && g.acts[key] && g.acts[key].no != null);
+  if (kind === "pro") return !!(g.pro && g.pro[key] && g.pro[key].no != null && g.pro[key].tier === "t1");
+  if (kind === "champ") return !!(g.champ && g.champ[key] && g.champ[key].no != null && (g.champ[key].won || {})[ev] > 0);
+  return false;
 }
 function grant(g, id, now, fresh) { if (ACH[id] && !g.ach[id]) { g.ach[id] = Math.floor(now); if (fresh) fresh.push(id); } }
 // One rated game for one player. ev: { won, race, dur, placement, friend, oppAbove, streakBefore, seasonKey }.
@@ -1091,8 +1125,9 @@ function progress(p, ev, now, r = p) {
     // the best league reached in each act is kept as that act's badge
     const best = g.acts[ev.seasonKey];
     if (ev.seasonKey && (!best || at > LEAGUE_KEYS.indexOf(best.league) || (best.league === league && r.mmr > best.mmr))) {
-      g.acts[ev.seasonKey] = { league, mmr: Math.round(r.mmr), race: r.race || ev.race };
+      g.acts[ev.seasonKey] = { league, tier: tierOf(r.mmr, league), mmr: Math.round(r.mmr), race: r.race || ev.race, no: ev.seasonNo ?? null };
     }
+    if (ev.seasonKey && ev.seasonNo != null) fillActNos(g, ev.seasonKey, ev.seasonNo);
   }
   const after = levelOf(g.xp).level;
   for (const n of [10, 25, 50]) if (after >= n) grant(g, "level_" + n, now, fresh);
@@ -1227,7 +1262,7 @@ async function result(env, p, body, now, ctx) {
   if (placement) { e.placements_left -= 1; if (e.placements_left === 0) { e.ranked = 1; e.season_peak = e.mmr; } }
   if (e.ranked) { e.peak = Math.max(e.peak, e.mmr); e.season_peak = Math.max(e.season_peak, e.mmr); }
   addRecord(p, won, info.bot_race, map);
-  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key }, now, e);
+  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key, seasonNo }, now, e);
   syncMirror(p);
   const opps = [...safeParse(p.last_opps), b.id].slice(-10);
   // the bot's side of the same game
@@ -1440,10 +1475,23 @@ export default {
         const hook = body.webhook === undefined ? (p.webhook || "") : cleanHook(body.webhook);
         // a title is worn only if the achievement behind it has been earned; "" takes it off
         const g = progOf(p);
+        // the pro circuit runs in the app; it tells us the player's tier for this act ("t1" a pro, "t2" Challengers)
+        if (body.pro_tier !== undefined) {
+          const tier = ["t1", "t2"].includes(body.pro_tier) ? body.pro_tier : "";
+          const sm = await getMeta(env, ["season_key", "season_no"], now);
+          const pro = (g.pro ||= {});
+          const was = pro[sm.season_key];
+          // a pro stays a pro for the whole act, even if a later report says otherwise
+          if (tier && !(was && was.tier === "t1")) pro[sm.season_key] = { no: Number(sm.season_no) || 0, tier };
+          if (tier === "t1") grant(g, "turn_pro", now);
+          const keys = Object.keys(pro).sort();
+          for (const k of keys.slice(0, Math.max(0, keys.length - 36))) delete pro[k];
+        }
         if (body.title !== undefined) {
           const want = String(body.title || "");
+          if (want && !ACH[want]) { const sm = await getMeta(env, ["season_key", "season_no"], now); fillActNos(g, sm.season_key, Number(sm.season_no) || 0); }
           if (!want) delete g.title;
-          else if (ACH[want] && ACH[want].title && g.ach[want]) g.title = want;
+          else if (titleOk(g, want)) g.title = want;
           else return fail(400, "You have not unlocked that title.");
         }
         await run(env, "UPDATE players SET race=?, region=?, webhook=?, rec=? WHERE id=?", race, region, hook, JSON.stringify(p.rec), p.id).run();

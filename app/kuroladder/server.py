@@ -166,7 +166,18 @@ class Handler(BaseHTTPRequestHandler):
             out = L.profile_view(int(q.get("id", 0)), page=int(q.get("page", 0)))
             if not out:
                 raise ValueError("Player not found.")
+            if out.get("is_player"):
+                out["rivals"] = L.living.rivals()
+            else:
+                out.update(L.world_view(out.get("id")))
             return out
+        if name == "inbox":
+            with L.lock:
+                out = L.living.inbox()
+                L.living.mark_read()
+            return out
+        if name == "news":
+            return dict(items=L.living.news(int(q.get("limit", 40))))
         if name == "matches":
             return L.matches(limit=int(q.get("limit", 30)), offset=int(q.get("offset", 0)), kind=q.get("kind", ""))
         if name == "match":
@@ -283,6 +294,10 @@ class Handler(BaseHTTPRequestHandler):
             if not L.online:
                 raise ValueError("Profile pictures are part of the shared ladder.")
             return dict(player=L.set_avatar(b.get("mime"), b.get("data"), bool(b.get("clear"))))
+        if name == "recap_done":
+            with L.lock:
+                L.living.recap_done()
+            return dict(ok=True)
         if name == "event_start":
             return dict(event=L.start_event(b.get("kind")))
         if name == "event_leave":
@@ -334,6 +349,7 @@ def background():
             with LADDER.lock:
                 LADDER.poll()
             LADDER.tick()
+            LADDER.world_tick()
             LADDER.scan_friend_replays()
             update_presence()
         except Exception:

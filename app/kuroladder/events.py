@@ -1,9 +1,13 @@
-"""Tournaments and the pro circuit.
+"""Tournaments.
 
-  cup    Kuro Cup: 8 players around your MMR, single elimination, best of 1 (like the in-game ones)
-  major  Kuro Major: 16 players, best of 1, semifinals and final best of 3
-  pro    Pro Cup: the top Grandmasters, best of 3, final best of 5. One is played out between the
-         bots every Saturday; once you are Grandmaster you can enter one yourself at any time.
+  cup               Kuro Cup: 8 players around your MMR, single elimination, best of 1 (like the in-game ones)
+  challengers       Challengers Week: the weekly tier 2 event of the pro circuit (see circuit.py)
+  challengers_open  Challengers Open: your own weekly entry into tier 2, once your act peak is Diamond
+  pro_league        Pro League Week: the weekly tier 1 event, the 16 pros
+  kwc               Kuro World Cup: once an episode, the 16 pros, the biggest title there is
+
+  major, pro, pro_player   the Kuro Major and Pro Cups from before 1.8. They are not run any more, but
+                           old ones stay in the list and their trophies stay on your shelf.
 
 Your own series are real games. Every other series is simulated the same way ladder games are.
 Tournament games never change ladder MMR."""
@@ -18,7 +22,13 @@ FORMATS = {
     "cup": dict(name="Kuro Cup", size=8, bo=[1, 1, 1]),
     "major": dict(name="Kuro Major", size=16, bo=[1, 1, 3, 3]),
     "pro": dict(name="Pro Cup", size=16, bo=[3, 3, 3, 5]),
+    "challengers": dict(name="Challengers", size=16, bo=[1, 3, 3, 3]),
+    "challengers_open": dict(name="Challengers Open", size=16, bo=[1, 3, 3, 3]),
+    "pro_league": dict(name="Pro League", size=16, bo=[3, 3, 3, 5]),
+    "kwc": dict(name="Kuro World Cup", size=16, bo=[3, 3, 5, 7]),
 }
+# the kinds you can be playing in (the bots' own events are played out the moment they are made)
+PLAYER_KINDS = ("cup", "major", "pro_player", "challengers_open", "pro_league", "kwc")
 ROUND_NAMES = {8: ["Quarterfinals", "Semifinals", "Final"], 16: ["Round of 16", "Quarterfinals", "Semifinals", "Final"]}
 PRO_POINTS = [5, 15, 35, 60, 100]       # out in Ro16, QF, SF, runner-up, champion
 PLACE_NAMES = {8: ["Top 8", "Top 4", "Runner-up", "Champion"], 16: ["Top 16", "Top 8", "Top 4", "Runner-up", "Champion"]}
@@ -29,10 +39,11 @@ def entrant(b, seed):
     return dict(pid=b["id"], name=b["name"], clan=b.get("clan", ""), race=b["race"], mmr=round(b["mmr"]), seed=seed)
 
 
-def new_state(kind, entrants):
+def new_state(kind, entrants, seeded=False):
+    """seeded: the entrants are already in seed order (the World Cup seeds by points, not MMR)."""
     fmt = FORMATS[kind]
     size = fmt["size"]
-    entrants = sorted(entrants, key=lambda e: -e["mmr"])
+    entrants = list(entrants) if seeded else sorted(entrants, key=lambda e: -e["mmr"])
     for i, e in enumerate(entrants):
         e["seed"] = i + 1
     order = SEEDS[size]
@@ -195,7 +206,9 @@ class Events:
                        (json.dumps(st), "finished" if done else "running", time.time() if done else None, eid))
 
     def active(self):
-        row = self.store.one("SELECT * FROM events WHERE status='running' AND kind IN ('cup','major','pro_player') ORDER BY id DESC")
+        # oldest first: a Pro League week can start while you are still in a Kuro Cup
+        row = self.store.one(f"SELECT * FROM events WHERE status='running' AND kind IN ({','.join('?' * len(PLAYER_KINDS))}) "
+                             "ORDER BY id ASC", PLAYER_KINDS)
         return self._row(row) if row else None
 
     def list(self, limit=30):

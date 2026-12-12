@@ -263,3 +263,30 @@ svg.pfp { shape-rendering: crispEdges; }
 .actbadge { display: inline-flex; flex-direction: column; align-items: center; font-size: 11px; color: var(--mute); gap: 2px; }
 .earned { border-color: var(--violet); background: linear-gradient(160deg, #1b1430, var(--panel) 60%); }
 .earned .up { margin: 8px 0 0; }
+/* ---------- living world ---------- */
+.badge.rival { border-color: var(--violet); color: var(--violet2); }
+.promo { text-align: center; }
+.promo-em { display: inline-block; animation: promo-in 0.9s cubic-bezier(.2, 1.4, .4, 1) both; filter: drop-shadow(0 0 22px #a78bfa88); }
+.promo-word { font-size: 13px; letter-spacing: 4px; text-transform: uppercase; color: var(--mute); margin-top: 10px; animation: promo-fade 0.6s 0.5s both; }
+.promo-league { font-size: 34px; font-weight: 800; margin: 4px 0 6px; animation: promo-fade 0.6s 0.7s both; }
+.promo p, .promo .btn { animation: promo-fade 0.6s 0.9s both; }
+@keyframes promo-in { 0% { transform: scale(0.2) rotate(-25deg); opacity: 0; } 70% { opacity: 1; } 100% { transform: scale(1) rotate(0); opacity: 1; } }
+@keyframes promo-fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.trophy-reveal { position: relative; overflow: hidden; }
+.trophy-reveal .shine { position: absolute; left: 50%; top: 95px; width: 340px; height: 340px; margin: -170px 0 0 -170px; pointer-events: none;
+  background: conic-gradient(from 0deg, transparent 0 20deg, #ffd86b33 30deg, transparent 40deg 80deg, #ffd86b33 90deg, transparent 100deg 140deg, #ffd86b33 150deg, transparent 160deg 200deg, #ffd86b33 210deg, transparent 220deg 260deg, #ffd86b33 270deg, transparent 280deg 320deg, #ffd86b33 330deg, transparent 340deg);
+  border-radius: 50%; animation: shine-spin 9s linear infinite, promo-fade 0.8s 0.3s both; }
+.trophy-reveal .promo-em, .trophy-reveal .promo-word, .trophy-reveal .promo-league, .trophy-reveal p, .trophy-reveal .row { position: relative; }
+@keyframes shine-spin { to { transform: rotate(360deg); } }
+.shelfrow { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 10px 8px; background: linear-gradient(#0000 78%, #2a2238 78%, #1a1524); border-bottom: 3px solid #3a2f4d; }
+.cab { display: flex; flex-direction: column; align-items: center; width: 108px; text-align: center; gap: 2px; font-size: 12px; }
+
+/* ---------- pro circuit (1.8) ---------- */
+.promark { vertical-align: -2px; filter: drop-shadow(0 0 4px #e6b84a55); }
+.ptitle .promark { vertical-align: -3px; }
+.violet-edge { border-color: var(--violet); }
+tr.upzone td:first-child { box-shadow: inset 4px 0 0 var(--win); }
+tr.dropzone td:first-child { box-shadow: inset 4px 0 0 var(--loss); }
+tr.dropzone td { color: var(--mute); }
+.kwc { background: linear-gradient(100deg, #2a1f0a 0%, var(--panel) 55%); border-color: #6b5320; }
+.kwc h2 { color: var(--gold); }

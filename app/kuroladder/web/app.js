@@ -9,7 +9,7 @@ const LNAME = { grandmaster: "Grandmaster", masters: "Masters", diamond: "Diamon
 const LCOLOR = { bronze: "#c07f52", silver: "#b3bdca", gold: "#e6b84a", platinum: "#68d5cd", diamond: "#6ea8ff", masters: "#c98bff", grandmaster: "#ff4264", unranked: "#6c637b" };
 const RNAME = { NA: "Americas", EU: "Europe", KR: "Korea" };
 const regionTag = (r) => (r ? `<span class="rtag r-${esc(r)}" title="${esc(RNAME[r] || r)}">${esc(r)}</span>` : "");
-// league lines move with the ladder (leagues are shares of it), so they come with the app state
+// league lines are fixed MMR numbers; they come with the app state so the graph can draw them
 const LNAMES = ["Silver", "Gold", "Platinum", "Diamond", "Masters"];
 const leagueLines = () => { const l = S.state && S.state.lines && S.state.lines.lines; return l ? LNAMES.map((n, i) => [l[i + 1], n]) : []; };
 
@@ -50,16 +50,22 @@ function emblem(league, tier, size) {
   const crown = league === "grandmaster" ? `<path d="M18 52h28l-3 5H21Z" fill="${c}"/>` : "";
   return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" aria-label="${esc(LNAME[league] || "")}"><path d="M32 3 58 18v26L32 61 6 44V18Z" fill="#0c0a11" stroke="${c}" stroke-width="2.5"/><path d="M32 3 58 18v26L32 61 6 44V18Z" fill="${c}" opacity=".10"/>${inner}${crown}</svg>`;
 }
-const leagueText = (r) => `<span class="lg-${esc(r.league)}">${esc(LNAME[r.league] || "")}${r.tier ? " " + r.tier : ""}</span>`;
-const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}`;
+// A Grandmaster still under the Masters line shows as "(GM) Diamond 1": GM is the top 50, whatever their MMR.
+const gmSub = (r) => r.sub || (r.league_name && String(r.league_name).startsWith("(GM) ") ? String(r.league_name).slice(5) : null);
+const leagueText = (r) => gmSub(r) ? `<span class="lg-grandmaster">(GM)</span> <span class="lg-${esc(String(gmSub(r)).split(" ")[0].toLowerCase())}">${esc(gmSub(r))}</span>`
+  : `<span class="lg-${esc(r.league)}">${esc(LNAME[r.league] || "")}${r.tier ? " " + r.tier : ""}</span>`;
+// The pro mark: a gold crest next to the name of every Pro League player (tier 1) this act.
+const PRO_MARK = `<svg class="promark" width="15" height="15" viewBox="0 0 16 16" role="img" aria-label="Pro"><title>Pro: plays in the Pro League this act</title><defs><linearGradient id="pmg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe08a"/><stop offset="1" stop-color="#b07a1a"/></linearGradient></defs><path d="M8 .8 14.6 3v5.1c0 3.6-2.7 6.2-6.6 7.4C4.1 14.3 1.4 11.7 1.4 8.1V3z" fill="url(#pmg)"/><path d="M8 3.6l1.3 2.7 3 .4-2.2 2.1.5 3L8 10.4l-2.6 1.4.5-3-2.2-2.1 3-.4z" fill="#3a2606"/></svg>`;
+const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}${r.pro ? " " + PRO_MARK : ""}`;
 
 /* ---------------------------------------------------------------- navigation */
-const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["settings", "Settings"]];
+const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["inbox", "Inbox"], ["settings", "Settings"]];
 function drawRail() {
   const st = S.state; const base = S.route.split("/")[0];
   $("#nav").innerHTML = NAV.map(([k, label]) => {
     const on = k.split("/")[0] === base && (k !== "profile/0" || S.route === "profile/0");
-    const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>' : "";
+    const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>'
+      : k === "inbox" && st && st.inbox_unread ? `<span class="tag">${st.inbox_unread}</span>` : "";
     return `<a class="${on ? "on" : ""}" href="#/${k}">${label}${tag}</a>`;
   }).join("");
   if (st) $("#railfoot").innerHTML = `<div title="${esc(st.season.name)}"><b>${esc(st.season.name.split(" (")[0])}</b></div><div title="${st.season.next_hard ? "The next act opens a new episode: everyone goes back to the same starting MMR and plays full placements." : "The next act is a soft reset: every MMR is pulled a quarter of the way back to the start, then five small placement games."}">${st.season.days_left} days left, then ${st.season.next_hard ? "a new episode" : "a soft reset"}</div>
@@ -77,8 +83,10 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
+    if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
+    else maybeTurnedPro();
     $("#main").scrollTop = 0;
   } catch (e) { $("#page").innerHTML = `<div class="panel"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button></div>`; }
 }
@@ -107,11 +115,15 @@ function tileFace(name, size) {
 }
 const face = (p, size) => (p.avatar_url ? `<img class="pfp" width="${size}" height="${size}" src="${esc(p.avatar_url)}" alt="" onerror="this.outerHTML=tileFace(this.dataset.n, ${size})" data-n="${esc(p.name)}">` : tileFace(p.name, size));
 // Trophies: the shape says which tournament (Cup, Major, Pro Cup), the metal says where you finished.
-const TROPHY_KIND = { cup: "Kuro Cup", major: "Kuro Major", pro: "Pro Cup", pro_player: "Pro Cup" };
+const TROPHY_KIND = { cup: "Kuro Cup", major: "Kuro Major", pro: "Pro Cup", pro_player: "Pro Cup", challengers: "Challengers",
+  challengers_open: "Challengers", pro_league: "Pro League", kwc: "Kuro World Cup" };
 const TROPHY_METAL = { Champion: ["#f3cd62", "#a9781c"], "Runner-up": ["#cfd6e0", "#77808d"], "Top 4": ["#d18f5e", "#7d4a26"], "Top 8": ["#7f7890", "#463f55"], "Top 16": ["#5d566c", "#37313f"] };
 function trophyArt(kind, place, size) {
   const [hi, lo] = TROPHY_METAL[place] || TROPHY_METAL["Top 16"], id = "tg" + hashStr(kind + place);
-  const k = kind === "pro_player" ? "pro" : kind;
+  const k = { pro_player: "pro", pro_league: "pro", challengers: "major", challengers_open: "major" }[kind] || kind;
+  if (k === "kwc") {      // the World Cup: a globe held up between two handles, on a tall base
+    return `<svg width="${size}" height="${size}" viewBox="0 -5 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hi}"/><stop offset="1" stop-color="${lo}"/></linearGradient></defs><g fill="url(#${id})"><circle cx="24" cy="9" r="10"/><path d="M13 12c-2 6 1 11 7 13l-1 3h10l-1-3c6-2 9-7 7-13-1 5-5 9-11 9s-10-4-11-9z"/><rect x="18" y="29" width="12" height="3"/><rect x="14" y="32" width="20" height="4"/><rect x="11" y="36" width="26" height="5"/></g><g fill="none" stroke="rgba(0,0,0,.35)" stroke-width="1"><ellipse cx="24" cy="9" rx="4.5" ry="10"/><path d="M14 9h20M15.5 4h17M15.5 14h17"/></g></svg>`;
+  }
   const bowl = k === "cup" ? `<path d="M14 8h20v8a10 10 0 0 1-20 0z"/>`
     : k === "major" ? `<path d="M12 6h24v9a12 12 0 0 1-24 0z"/><path d="M12 8H6a6 6 0 0 0 7 8M36 8h6a6 6 0 0 1-7 8" fill="none" stroke="url(#${id})" stroke-width="2.4"/>`
     : `<path d="M11 6h26v8a13 13 0 0 1-26 0z"/><path d="M11 8H5a7 7 0 0 0 8 9M37 8h6a7 7 0 0 1-8 9" fill="none" stroke="url(#${id})" stroke-width="2.4"/><path d="M24 -3l2.2 4.6 5 .6-3.7 3.4 1 5-4.5-2.6-4.5 2.6 1-5L16.8 2.2l5-.6z"/>`;
@@ -120,21 +132,66 @@ function trophyArt(kind, place, size) {
     : `<rect x="22" y="26" width="4" height="5"/><rect x="16" y="31" width="16" height="3"/><rect x="13" y="34" width="22" height="3"/><rect x="10" y="37" width="28" height="4"/>`;
   return `<svg width="${size}" height="${size}" viewBox="0 -5 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hi}"/><stop offset="1" stop-color="${lo}"/></linearGradient></defs><g fill="url(#${id})">${bowl}${stem}</g></svg>`;
 }
-const TROPHY_ORDER = ["pro", "pro_player", "major", "cup"], PLACE_ORDER = ["Champion", "Runner-up", "Top 4", "Top 8", "Top 16"];
+const TROPHY_ORDER = ["kwc", "pro_league", "challengers", "challengers_open", "pro", "pro_player", "major", "cup"], PLACE_ORDER = ["Champion", "Runner-up", "Top 4", "Top 8", "Top 16"];
 const troBadges = (o) => Object.entries(o || {}).map(([k, v]) => { const [kind, place] = k.split(":"); return [kind, place, v]; })
   .sort((x, y) => TROPHY_ORDER.indexOf(x[0]) - TROPHY_ORDER.indexOf(y[0]) || PLACE_ORDER.indexOf(x[1]) - PLACE_ORDER.indexOf(y[1]))
   .map(([kind, place, v]) => `<span class="trophy" title="${esc(TROPHY_KIND[kind] || kind)}: ${esc(place)}">${trophyArt(kind, place, 40)}<span><b>${esc(TROPHY_KIND[kind] || kind)}</b><br><span class="muted">${esc(place)}${v > 1 ? " ×" + v : ""}</span></span></span>`).join("");
 async function catalog() { if (!S.catalog) S.catalog = await api("catalog").catch(() => ({ achievements: [] })); return S.catalog; }
-const titleOf = (cat, prog) => { const a = prog && prog.title && (cat.achievements || []).find((x) => x.id === prog.title); return a ? a.title : ""; };
+// Titles: achievement titles, act titles ("E1 A2 Diamond 1": your best league that act) and tournament
+// titles ("E1 A2 Kuro Cup Champion"). Acts are counted from 0 on the service; three acts make an episode.
+const actTag = (no) => `E${Math.floor(no / 3) + 1} A${(no % 3) + 1}`;
+function actNoOf(key, v) {
+  if (v && v.no != null) return v.no;
+  const se = S.state && S.state.season; if (!se || !se.key) return null;
+  const [y, m] = key.split("-").map(Number), [y2, m2] = se.key.split("-").map(Number), back = (y2 - y) * 12 + (m2 - m);
+  return back >= 0 && se.number - back >= 0 ? se.number - back : null;
+}
+function tierFromMmr(league, mmr) {
+  const l = S.state && S.state.lines && S.state.lines.lines, i = ["bronze", "silver", "gold", "platinum", "diamond", "masters"].indexOf(league);
+  if (!l || i < 0) return 0;
+  const pos = (mmr - l[i]) / ((l[i + 1] - l[i]) / 3);
+  return pos < 1 ? 3 : pos < 2 ? 2 : 1;
+}
+function titleText(cat, prog, id) {
+  if (!id) return "";
+  const a = (cat.achievements || []).find((x) => x.id === id); if (a) return a.title || "";
+  const [kind, key, ev] = String(id).split(":");
+  if (kind === "act") {
+    const v = (prog.acts || {})[key], no = actNoOf(key, v); if (!v || no == null) return "";
+    const tier = v.league === "grandmaster" ? 0 : (v.tier || tierFromMmr(v.league, v.mmr));
+    return `${actTag(no)} ${LNAME[v.league] || v.league}${tier ? " " + tier : ""}`;
+  }
+  if (kind === "champ") {
+    const v = (prog.champ || {})[key], no = actNoOf(key, v); if (!v || no == null || !((v.won || {})[ev] > 0)) return "";
+    if (ev === "kwc") return `E${Math.floor(no / 3) + 1} KWC Champion`;     // once an episode, so it carries only the episode
+    return `${actTag(no)} ${TROPHY_KIND[ev] || ev} Champion`;
+  }
+  if (kind === "pro") {      // a pro in the Pro League that act
+    const v = (prog.pro || {})[key], no = actNoOf(key, v); if (!v || no == null || v.tier !== "t1") return "";
+    return `${actTag(no)} T1 Pro`;
+  }
+  return "";
+}
+function titleChoices(cat, g) {
+  const out = (cat.achievements || []).filter((a) => a.title && (g.achievements || {})[a.id]).map((a) => [a.id, a.title]);
+  const recent = (o) => Object.keys(o || {}).sort().reverse();
+  for (const k of recent(g.champ)) for (const ev of Object.keys(g.champ[k].won || {})) { const id = `champ:${k}:${ev}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
+  for (const k of recent(g.pro)) { const id = `pro:${k}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
+  for (const k of recent(g.acts)) { const id = `act:${k}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
+  return out;
+}
+// pro-play titles wear the pro mark beside them
+const proTitle = (id) => /^pro:|^champ:[^:]+:(kwc|pro_league)$|^(turn_pro|kwc_champ|pro_league_champ)$/.test(String(id || ""));
+const titleOf = (cat, prog) => (prog && prog.title ? titleText(cat, prog, prog.title) : "");
 const levelBar = (label, lv, cls) => `<div class="lvl ${cls || ""}"><div class="row spread"><span>${label}</span><span class="num"><b>Level ${lv.level}</b> <span class="muted">${lv.level >= 100 ? "max" : lv.into + " / " + lv.need + " XP"}</span></span></div><div class="bar"><i style="width:${lv.level >= 100 ? 100 : (100 * lv.into / lv.need).toFixed(1)}%"></i></div></div>`;
 function progressPanels(p, cat, mine) {
   const g = p.progress; if (!g) return "";
   const got = g.achievements || {}, list = cat.achievements || [];
   const ach = list.map((a) => `<div class="ach ${got[a.id] ? "got" : ""}" title="${got[a.id] ? "Unlocked " + new Date(got[a.id] * 1000).toLocaleDateString() : "Locked"}"><b>${esc(a.name)}</b><span>${esc(a.desc)}</span>${a.title ? `<em>Title: ${esc(a.title)}</em>` : ""}</div>`).join("");
   const n = list.filter((a) => got[a.id]).length;
-  const titles = list.filter((a) => a.title && got[a.id]);
-  const pick = mine ? `<div class="row gap6 wrap mt8"><label class="small muted" for="titlesel">Title</label><select id="titlesel" class="sel"><option value="">None</option>${titles.map((a) => `<option value="${a.id}" ${g.title === a.id ? "selected" : ""}>${esc(a.title)}</option>`).join("")}</select>${titles.length ? "" : '<span class="small muted">Unlock achievements to earn titles.</span>'}</div>` : "";
-  const acts = Object.entries(g.acts || {}).sort().map(([k, v]) => `<span class="actbadge lg-${esc(v.league)}" title="Best league in ${esc(k)}: ${v.mmr} MMR">${emblem(v.league, 1, 34)}<span>${esc(k)}</span></span>`).join("");
+  const titles = titleChoices(cat, g);
+  const pick = mine ? `<div class="row gap6 wrap mt8"><label class="small muted" for="titlesel">Title</label><select id="titlesel" class="sel"><option value="">None</option>${titles.map(([tid, t]) => `<option value="${esc(tid)}" ${g.title === tid ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>${titles.length ? "" : '<span class="small muted">Finish placements, win a tournament or unlock achievements to earn titles.</span>'}</div>` : "";
+  const acts = Object.entries(g.acts || {}).sort().map(([k, v]) => { const no = actNoOf(k, v); return `<span class="actbadge lg-${esc(v.league)}" title="Best league in ${esc(k)}: ${v.mmr} MMR">${emblem(v.league, v.tier || 1, 34)}<span>${no == null ? esc(k) : actTag(no)}</span></span>`; }).join("");
   return `<div class="grid g2 mb"><div class="panel"><h2>Levels</h2>${levelBar("Account", g.account, "main")}
       ${levelBar(raceChip("terran") + " Terran", g.races.terran)}${levelBar(raceChip("zerg") + " Zerg", g.races.zerg)}${levelBar(raceChip("protoss") + " Protoss", g.races.protoss)}
       <p class="small muted" style="margin:10px 0 0">XP comes from rated games: 100 for playing, 60 for a win, up to 60 for time played, 40 for a placement game, 100 for your first win of the day.</p>${pick}
@@ -271,6 +328,7 @@ async function pagePlay() {
         <div class="panel"><div class="row spread"><h2>Your last games</h2><a class="link small muted" href="#/matches">All matches</a></div>${recent}</div>
       </div>
       <div class="grid" style="align-content:start">
+        ${newsPanel(st.news)}
         <div class="panel feed"><h2>In a game right now</h2>${live}</div>
         <div class="panel feed"><h2>Just finished</h2>${feed}</div>
       </div>
@@ -334,7 +392,7 @@ function endFlow() { clearInterval(startFlow.i); S.flow = null; $("#overlay").cl
 function vsCard(c) {
   const p = S.state.player; const o = c.card;
   const me = `<div class="side">${emblem(p.ranked ? p.league : "unranked", p.tier, 76)}<div class="name">${esc(p.name)}</div><div class="row gap6" style="justify-content:center">${raceChip(c.race)}<span class="muted">${p.ranked ? esc(p.league_name) + ", " + p.mmr + " MMR" : "Unranked"}</span></div></div>`;
-  const them = `<div class="side opp">${emblem(o.league, o.tier, 76)}<div class="name">${pname(o)}</div><div class="row gap6" style="justify-content:center">${raceChip(o.race)}<span class="muted">${o.ranked ? esc(o.league_name) + ", " + o.mmr + " MMR" : "Unranked, in placements"}</span></div>
+  const them = `<div class="side opp">${emblem(o.league, o.tier, 76)}<div class="name">${pname(o)}${isRival(c.bot_id != null ? c.bot_id : o.id) ? ' <span class="badge rival">rival</span>' : ""}</div><div class="row gap6" style="justify-content:center">${raceChip(o.race)}<span class="muted">${o.ranked ? esc(o.league_name) + ", " + o.mmr + " MMR" : "Unranked, in placements"}</span></div>
     <div class="small muted mt8">${o.wins}–${o.losses} this act${o.h2h[0] + o.h2h[1] ? `, you are ${o.h2h[0]}–${o.h2h[1]} against them` : ""}</div>${o.style_name ? `<div class="small mt8">Known for: <b>${esc(o.style_name)}</b></div>` : ""}</div>`;
   return `<div class="vs">${me}<div class="mid">VS</div>${them}</div>`;
 }
@@ -390,8 +448,8 @@ async function pageLadder() {
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
-  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players on the ladder, and it opens once 20 players have finished placements this act.</div>` : "";
-  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are shares of the ladder: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The lines move with the ladder and are worked out again every hour. One ladder for every region. Standings refresh every 5 minutes.</p>
+  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players on the ladder, whatever their MMR, so it fills as soon as players finish placements this act.</div>` : "";
+  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are set MMR lines, the same for everyone. Grandmaster is always the top 50 players, whatever their MMR, so a Grandmaster under the Masters line shows as (GM) and their league. One ladder for every region. Standings refresh every 5 minutes.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
     <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
     <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">This act</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
@@ -490,7 +548,7 @@ async function pageMatch(id, chkOverride) {
   const build = (b) => (b && b.length ? `<div class="build">${b.map((x) => `<span class="num muted">${fmtDur(x[0])}</span><span class="num dim">${x[2]}</span><span class="${x[3]}">${esc(x[1].replace(/([a-z])([A-Z])/g, "$1 $2"))}</span>`).join("")}</div>` : `<div class="empty">No build order recorded.</div>`);
   const reviewNote = cur && cur.phase === "review" && cur.result_id === m.id ? `<div class="banner violet"><span>StarCraft II is still open on this game so you can look around. It closes when you start the next one.</span><button class="btn" id="closesc2">Close it now</button></div>` : "";
   $("#page").innerHTML = `${reviewNote}<div class="result"><div class="word ${m.outcome}">${word}</div>${ratingLine}
-      <div style="margin-left:auto" class="right"><div>${raceChip(m.my_race)} <span class="dim">vs</span> ${raceChip(m.opp_race)} <span class="link" onclick="go('${m.kind === "friend" ? "friends" : "profile/" + m.opp_id}')">${esc(m.opp_name)}</span></div><div class="muted small">${esc(m.map_name)}, ${fmtDur(m.duration)}, ${dateStr(m.ts)}</div></div></div>
+      <div style="margin-left:auto" class="right"><div>${raceChip(m.my_race)} <span class="dim">vs</span> ${raceChip(m.opp_race)} <span class="link" onclick="go('${m.kind === "friend" ? "friends" : "profile/" + m.opp_id}')">${esc(m.opp_name)}</span>${isRival(m.opp_id) ? ' <span class="badge rival">rival</span>' : ""}</div><div class="muted small">${esc(m.map_name)}, ${fmtDur(m.duration)}, ${dateStr(m.ts)}</div></div></div>
     ${why ? `<p class="muted">${why}</p>` : ""}
     ${earnedPanel(rt.progress, await catalog())}
     <div class="row mb wrap"><button class="btn red" id="again">Next match</button><button class="btn" id="showrep" ${m.has_replay ? "" : "disabled"}>Show the replay file</button><button class="btn ghost" id="tg">${S.showGraph ? "Hide" : "Show"} supply graph</button>${oi.style_name ? `<span class="muted small">Opponent's style: <b>${esc(oi.style_name)}</b>${oi.cheese ? ", opened with " + esc(oi.cheese.replace("_", " ")) : ""}</span>` : ""}</div>
@@ -503,12 +561,114 @@ async function pageMatch(id, chkOverride) {
       <div class="panel"><h2>${esc(op.name || "Opponent")}'s build</h2>${build(op.build)}</div>
     </div>`;
   $("#again").onclick = () => { go("play"); };
+  if (!maybeTrophy(m, s.event)) maybePromotion(m, rt);
   $("#showrep").onclick = () => api("show_replay", { id: m.id }).catch((e) => toast(e.message));
   $("#tg").onclick = () => { S.showGraph = !S.showGraph; pageMatch(id, chkOverride); };
   if ($("#bcsel")) $("#bcsel").onchange = async (e) => {
     const v = e.target.value; if (!v) return pageMatch(id, null);
     try { pageMatch(id, await api(`build_check?id=${m.id}&build=${encodeURIComponent(v)}`)); } catch (err) { toast(err.message); } };
   if ($("#closesc2")) $("#closesc2").onclick = async () => { await api("close_sc2", {}); S.state = null; await refreshState(); pageMatch(id); };
+}
+
+/* ---------------------------------------------------------------- living world: news, inbox, rivals, stories, recap */
+const isRival = (id) => !!(S.state && (S.state.rivals || []).some((r) => r.id === id));
+const newsLine = (n) => `<div class="it">${n.ids && n.ids[0] != null ? `<span class="link" onclick="go('profile/${n.ids[0]}')">${esc(n.text)}</span>` : `<span>${esc(n.text)}</span>`}<span class="t">${ago(n.ts)}</span></div>`;
+function newsPanel(news) {
+  if (!news || !news.length) return "";
+  return `<div class="panel feed"><h2>Ladder news</h2>${news.slice(0, 6).map(newsLine).join("")}</div>`;
+}
+async function pageInbox() {
+  const d = await api("inbox");
+  if (S.state) { S.state.inbox_unread = 0; drawRail(); }
+  const items = d.items.length ? d.items.map(newsLine).join("") : `<div class="empty">Nothing yet. Your rivals passing you, friends going up a league, tournament wins and the end of the act show up here.</div>`;
+  const news = (await api("news?limit=30")).items;
+  $("#page").innerHTML = `<h1>Inbox</h1><p class="sub">What happened on the ladder that has to do with you.</p>
+    <div class="grid g2"><div class="panel feed"><h2>For you</h2>${items}</div><div class="panel feed"><h2>Ladder news</h2>${news.length ? news.map(newsLine).join("") : '<div class="empty">No news yet. Give the ladder a few minutes.</div>'}</div></div>`;
+}
+function storyPanel(p) {
+  if (p.is_player) {
+    const rv = p.rivals || [];
+    return `<div class="panel"><h2>Your rivals</h2>${rv.length ? rv.map((r) => `<div class="row spread"><span>${raceChip(r.race)} <span class="link" onclick="go('profile/${r.id}')">${esc(r.name)}</span></span><span class="num ${r.wins > r.losses ? "win" : r.wins < r.losses ? "loss" : "muted"}">${r.wins}–${r.losses}</span></div>`).join("")
+      : '<p class="muted" style="margin:0">Play the same opponent a few times and they become your rival. You hear about it when they pass you on the ladder.</p>'}</div>`;
+  }
+  const lines = p.story || [], rv = p.rivalry;
+  if (!lines.length && !(rv && rv.wins + rv.losses)) return "";
+  const head = rv && rv.wins + rv.losses ? `<p style="margin:0 0 8px">${rv.rival ? "Your rival. " : ""}You are <b class="num">${rv.wins}–${rv.losses}</b> against ${esc(p.name)}.</p>` : "";
+  return `<div class="panel"><h2>Lately</h2>${head}${lines.map((l) => `<div class="small muted">${esc(l)}</div>`).join("")}</div>`;
+}
+const LEAGUE_UP = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"];
+const labelKey = (label) => { const t = String(label || ""); return t.startsWith("(GM)") || t === "Grandmaster" ? "grandmaster" : t.split(" ")[0].toLowerCase(); };
+// A promotion gets its own moment, once, right after the game that earned it.
+function maybePromotion(m, rt) {
+  if (!rt || !rt.league) return;
+  const placed = rt.placement && rt.ranked;
+  const from = labelKey(rt.league_before), to = labelKey(rt.league);
+  const up = placed || (rt.league_before && LEAGUE_UP.indexOf(to) > LEAGUE_UP.indexOf(from));
+  const key = "kl_promo_" + m.id;
+  if (!up || Date.now() / 1000 - m.ts > 900 || localStorage.getItem(key)) return;
+  localStorage.setItem(key, "1");
+  const tier = (String(rt.league).match(/(\d)$/) || [])[1] || 1;
+  $("#modalbox").innerHTML = `<div class="promo"><div class="promo-em">${emblem(to, +tier, 150)}</div>
+    <div class="promo-word">${placed ? "Placed" : "Promoted"}</div><div class="promo-league lg-${esc(to)}">${esc(rt.league)}</div>
+    <p class="muted">${placed ? `Your placements are done. ${rt.after} MMR, rank ${rt.rank}.` : `Up from ${esc(rt.league_before)}. ${rt.after} MMR, rank ${rt.rank}.`}</p>
+    <button class="btn red" id="promook">Nice</button></div>`;
+  $("#modal").classList.add("show");
+  $("#promook").onclick = () => $("#modal").classList.remove("show");
+}
+// A trophy gets a reveal, once, right after the game that won it.
+function maybeTrophy(m, e) {
+  if (!e || !e.place || !e.kind) return false;
+  const key = "kl_trophy_" + m.id;
+  if (Date.now() / 1000 - m.ts > 900 || localStorage.getItem(key)) return false;
+  localStorage.setItem(key, "1");
+  const champ = e.place === "Champion";
+  $("#modalbox").innerHTML = `<div class="promo trophy-reveal"><div class="shine"></div><div class="promo-em">${trophyArt(e.kind, e.place, 170)}</div>
+    <div class="promo-word">${champ ? "Champion" : "Trophy earned"}</div><div class="promo-league">${esc(e.name)}</div>
+    <p class="muted">${champ ? (e.kind === "kwc" ? "You are the Kuro World Cup champion. The trophy is on your shelf." : "You won it. The trophy is on your shelf.") : `You finished ${esc(e.place)}. It is on your trophy shelf.`}</p>
+    <div class="row" style="justify-content:center;gap:10px"><button class="btn red" id="trook">Nice</button><button class="btn" id="troshelf">See my shelf</button></div></div>`;
+  $("#modal").classList.add("show");
+  $("#trook").onclick = () => $("#modal").classList.remove("show");
+  $("#troshelf").onclick = () => { $("#modal").classList.remove("show"); go("profile/0"); };
+  return true;
+}
+// The trophy shelf on a profile: the best trophies first, with how many and (on your own) when.
+function trophyShelf(p) {
+  const tro = p.trophies || {};
+  if (!Object.keys(tro).length) return p.is_player ? `<div class="panel mb shelf"><h2>Trophy shelf</h2><div class="empty">Empty for now. Every tournament you finish in the top 16 puts a trophy here.</div></div>` : "";
+  const items = Object.entries(tro).map(([k, v]) => { const [kind, place] = k.split(":"); return [kind, place, v]; })
+    .sort((x, y) => TROPHY_ORDER.indexOf(x[0]) - TROPHY_ORDER.indexOf(y[0]) || PLACE_ORDER.indexOf(x[1]) - PLACE_ORDER.indexOf(y[1]));
+  const last = (p.trophy_log || []).slice(0, 5).map((t) => `<div class="row spread small"><span>${esc(t.name)}: <b>${esc(t.place)}</b></span><span class="dim">${dateStr(t.ts)}</span></div>`).join("");
+  return `<div class="panel mb shelf"><h2>Trophy shelf</h2><div class="shelfrow">${items.map(([kind, place, v]) => `<div class="cab" title="${esc(TROPHY_KIND[kind] || kind)}: ${esc(place)}">${trophyArt(kind, place, 72)}<b>${esc(TROPHY_KIND[kind] || kind)}</b><span class="muted small">${esc(place)}${v > 1 ? " ×" + v : ""}</span></div>`).join("")}</div>
+    ${last ? `<h3 class="mt">Latest</h3>${last}` : ""}</div>`;
+}
+// The act that just ended, once, the first time the app opens in the new act.
+// Once per act, the first time you open the app as a pro: a moment for making the Pro League.
+function maybeTurnedPro() {
+  const st = S.state; if (!st || !st.player || !st.player.pro || $("#modal").classList.contains("show")) return;
+  const key = "kl_pro_" + ((st.season && st.season.key) || "");
+  if (localStorage.getItem(key)) return;
+  localStorage.setItem(key, "1");
+  $("#modalbox").innerHTML = `<div class="promo trophy-reveal"><div class="shine"></div><div class="promo-em">${PRO_MARK.replace('width="15" height="15"', 'width="150" height="150"')}</div>
+    <div class="promo-word">You are a pro</div><div class="promo-league">Pro League, tier 1</div>
+    <p class="muted">Your bracket opens every Saturday at 20:00. Stay out of the bottom 4 this act to keep your spot, and be a pro in an episode's last act to play the Kuro World Cup.</p>
+    <div class="row" style="justify-content:center;gap:10px"><button class="btn red" id="prook">Let's go</button><button class="btn" id="proevents">Tournaments</button></div></div>`;
+  $("#modal").classList.add("show");
+  $("#prook").onclick = () => $("#modal").classList.remove("show");
+  $("#proevents").onclick = () => { $("#modal").classList.remove("show"); go("events"); };
+}
+function showRecap(r) {
+  S.recapShown = true;
+  if ($("#modal").classList.contains("show")) return;
+  const races = r.races.map((x) => `<tr><td>${raceChip(x.race)} ${esc(cap(x.race))}</td><td class="r num">${x.wins}–${x.games - x.wins}</td><td class="r num">${x.peak || "–"}</td><td>${x.league ? `<span class="lg-${esc(x.league_key)}">${esc(x.league)}</span>` : '<span class="muted">Unranked</span>'}</td></tr>`).join("");
+  $("#modalbox").innerHTML = `<h2>${esc(r.name ? r.name.split(" (")[0] : "Last act")} is over</h2>
+    <p class="muted">${r.games} rated games, ${r.wins} wins and ${r.losses} losses.${r.final ? ` You finished ${esc(r.final)}${r.rank ? ", rank " + r.rank : ""}.` : ""}</p>
+    <table><thead><tr><th>Race</th><th class="r">W–L</th><th class="r">Best MMR</th><th>Best league</th></tr></thead><tbody>${races}</tbody></table>
+    <div class="tiles mt">${r.best_streak ? `<div class="tile"><div class="v num">W${r.best_streak}</div><div class="k">best streak</div></div>` : ""}
+      ${r.best_win ? `<div class="tile"><div class="v num">${r.best_win.mmr}</div><div class="k">best win, ${esc(r.best_win.name)}</div></div>` : ""}
+      ${r.rival ? `<div class="tile"><div class="v num">${r.rival.w}–${r.rival.l}</div><div class="k">vs ${esc(r.rival.name)}</div></div>` : ""}</div>
+    <div class="row mt"><button class="btn red" id="recapok">On to the new act</button></div>`;
+  $("#modal").classList.add("show");
+  $("#recapok").onclick = async () => { $("#modal").classList.remove("show"); S.state.recap = null; try { await api("recap_done", {}); } catch (e) { /* shown again next time */ } };
 }
 
 /* ---------------------------------------------------------------- stats */
@@ -548,14 +708,14 @@ async function pageProfile(id, page) {
       ${p.h2h_wins + p.h2h_losses ? `<h3 class="mt">You against them: ${p.h2h_wins}–${p.h2h_losses}</h3>${p.h2h.slice(0, 6).map((m) => `<div class="row spread small"><span class="link" onclick="go('match/${m.id}')">${m.outcome === "win" ? '<b class="win">WIN</b>' : m.outcome === "loss" ? '<b class="loss">LOSS</b>' : esc(m.outcome)} on ${esc(m.map_name)}</span><span class="dim">${ago(m.ts)}</span></div>`).join("")}` : ""}
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${face(p, 96)}${emblem(p.league, p.tier, 96)}
-      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}</h1>${wears ? `<div class="ptitle">${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
-      <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}${Object.keys(p.trophies || {}).length ? `<div class="row wrap mt8" style="gap:14px">${troBadges(p.trophies)}</div>` : ""}</div></div>
+      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}${p.rivalry && p.rivalry.rival ? ' <span class="badge rival">rival</span>' : ""}</h1>${wears ? `<div class="ptitle">${proTitle(p.progress.title) ? PRO_MARK + " " : ""}${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
+      <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}</div></div>
     <div class="tiles mb">${p.progress ? `<div class="tile"><div class="v num">${p.progress.account.level}</div><div class="k">account level</div></div>` : ""}<div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
       <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div></div>
-    ${racesPanel(p)}${progressPanels(p, cat, p.is_player)}
+    ${trophyShelf(p)}${racesPanel(p)}${progressPanels(p, cat, p.is_player)}
     <div class="grid g2"><div class="panel"><h2>MMR over time${p.is_player && p.races && p.races.length ? ` <span class="muted small">${esc(cap(p.race))}</span>` : ""}</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
-      <div class="grid" style="align-content:start">${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
+      <div class="grid" style="align-content:start">${storyPanel(p)}${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
     <div class="panel mt" style="padding:14px 8px 6px"><h2 style="padding:0 12px">Match history <span class="muted small">${p.history_total} games</span></h2>${hist ? `<table><thead><tr><th>Result</th><th>Matchup</th><th>Map</th><th>Length</th><th></th><th class="r">MMR</th><th class="r">When</th></tr></thead><tbody>${hist}</tbody></table>` : `<div class="empty">No games played yet.</div>`}</div>
     <div class="pager"><button class="btn" id="prev" ${p.page <= 0 ? "disabled" : ""}>Newer</button><span class="muted num">Page ${p.page + 1} of ${pages}</span><button class="btn" id="next" ${p.page >= pages - 1 ? "disabled" : ""}>Older</button></div>`;
   $("#prev").onclick = () => pageProfile(id, p.page - 1); $("#next").onclick = () => pageProfile(id, p.page + 1);
@@ -626,19 +786,38 @@ function bracketHtml(e) {
     return `<div class="m">${line(m.a, m.wins[0])}${line(m.b, m.wins[1])}</div>`; }).join("")}</div>`).join("")}</div>`;
 }
 async function pageEvents() {
-  const d = await api("events"); const a = d.active;
-
+  const d = await api("events"); const a = d.active, c = d.circuit || {};
   const act = a ? `<div class="panel red mb"><h2>${esc(a.name)}</h2>${a.waiting ? `<p>${esc(a.round)}: you play <b>${esc(a.opponent)}</b> ${raceChip(a.opp_race)}${a.bo > 1 ? `, best of ${a.bo}, series ${a.score[0]}–${a.score[1]}` : ""}.</p><div class="row"><button class="btn red" id="playevent">Play this match</button><button class="btn" onclick="go('event/${a.id}')">Bracket</button><button class="btn ghost" id="leave">Withdraw</button></div>` : `<p class="muted">Waiting for the bracket.</p>`}</div>` : "";
-  const card = (kind, title, text, ok, why) => `<div class="panel"><h2>${title}</h2><p class="muted" style="min-height:66px">${text}</p><button class="btn ${ok ? "red" : ""}" data-kind="${kind}" ${ok && !a ? "" : "disabled"}>${ok ? (a ? "Finish your current tournament first" : "Enter") : why}</button></div>`;
-  const pro = d.pro.length ? `<table><thead><tr><th>#</th><th>Player</th><th class="r">Points</th><th class="r">Cups</th><th class="r">Titles</th></tr></thead><tbody>${d.pro.map((r, i) => `<tr class="click ${r.pid === 0 ? "me" : ""}" onclick="go('profile/${r.pid}')"><td class="num">${i + 1}</td><td>${r.race ? raceChip(r.race) : ""} ${esc(r.name)}</td><td class="r num"><b>${r.points}</b></td><td class="r num">${r.events}</td><td class="r num">${r.titles}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">The pro circuit starts once 16 players have reached Grandmaster. A Pro Cup is then played every Saturday${d.shared ? " at 20:00 UTC, the same one for everybody on the shared ladder" : ""}, and the standings show up here.</div>`;
+  const sat = c.next_week ? new Date(c.next_week * 1000).toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" }) : null;
+  // where you stand on the pro path
+  let path;
+  if (!c.started) path = `<p class="muted" style="margin:0">The pro circuit starts once ${c.need} players are ranked. The 16 best bots become the first pros.</p>`;
+  else if (c.tier === "t1") path = `<p style="margin:0">${PRO_MARK} <b>You are a pro this act.</b> Your Pro League bracket opens every Saturday at 20:00 and waits for you until the next one. Finish in the bottom ${c.movers} at the act's end and you drop to Challengers.</p>`;
+  else if (c.tier === "t2") path = `<p style="margin:0"><b>Challengers is open to you.</b> Enter one Open a week. The top ${c.movers} in the Challengers standings when the act ends move up to the Pro League.</p>`;
+  else path = `<p style="margin:0">Challengers opens once your best MMR this act reaches <b>Diamond (${c.diamond})</b>. Your best this act: <b class="num">${c.peak || "not ranked yet"}</b>.</p>`;
+  const openOk = c.can_open && !a;
+  const openWhy = !c.started ? "Not started yet" : c.tier === "t1" ? "You play the Pro League" : c.tier !== "t2" ? `Reach Diamond (${c.diamond}) this act` : c.open_done ? "Played this week" : a ? "Finish your current tournament first" : "Enter";
+  const card = (kind, title, text, ok, label) => `<div class="panel"><h2>${title}</h2><p class="muted" style="min-height:66px">${text}</p><button class="btn ${ok ? "red" : ""}" data-kind="${kind}" ${ok ? "" : "disabled"}>${label}</button></div>`;
+  const table = (rows, mark, empty) => rows.length ? `<table><thead><tr><th>#</th><th>Player</th><th class="r">Points</th><th class="r">Events</th><th class="r">Wins</th></tr></thead><tbody>${rows.map((r, i) => `<tr class="click ${r.me ? "me" : ""} ${mark(i, rows.length)}" onclick="go('profile/${r.pid}')"><td class="num">${i + 1}</td><td>${raceChip(r.race)} ${pname(r)}</td><td class="r num"><b>${r.points}</b></td><td class="r num">${r.events}</td><td class="r num">${r.titles}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">${empty}</div>`;
+  const league = table(c.league || [], (i, n) => (i >= n - c.movers ? "dropzone" : ""), "The Pro League starts with the circuit.");
+  const chl = table(c.challengers || [], (i) => (i < c.movers ? "upzone" : ""), "No Challengers points yet this act. Challengers Week runs every Saturday at 20:00.");
+  const k = c.kwc || {};
+  const kwc = `<div class="panel mb kwc"><div class="row gap6">${trophyArt("kwc", "Champion", 44)}<div><h2 style="margin:0">Kuro World Cup E${k.episode || 1}</h2><p class="muted" style="margin:4px 0 0">${
+    k.played ? "This episode's World Cup has been played. The results are in the list below."
+      : k.final_act ? `The 16 pros play it in the last ${7} days of this act, seeded by their Pro League points this episode. It opens ${new Date(k.at * 1000).toLocaleDateString([], { month: "long", day: "numeric" })}.`
+      : "Once an episode, in its last act, the 16 pros play for the biggest title there is. Be a pro by then to play in it."}</p></div></div></div>`;
+  const log = (c.log || []).length ? c.log.slice(0, 3).map((l) => `<p class="small" style="margin:0 0 6px"><b>${esc(l.key)}</b>: up ${l.up.map((x) => esc(x.name)).join(", ") || "nobody"}; down ${l.down.map((x) => esc(x.name)).join(", ") || "nobody"}.</p>`).join("") : "";
   const list = d.list.length ? `<table><thead><tr><th>Tournament</th><th>Winner</th><th>You</th><th class="r">When</th></tr></thead><tbody>${d.list.map((e) => `<tr class="click" onclick="go('event/${e.id}')"><td>${esc(e.name)}</td><td>${e.champion ? esc(e.champion) : '<span class="muted">in progress</span>'}</td><td>${e.player ? esc(e.player_place || "still in") : '<span class="dim">–</span>'}</td><td class="r dim small">${ago(e.finished || e.created)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No tournaments played yet.</div>`;
-  $("#page").innerHTML = `<h1>Tournaments</h1><p class="sub">Your own series are real games. Everyone else's are played out by the ladder. Tournament games never change MMR.${d.shared ? " On the shared ladder, a Cup or Major is your own bracket drawn from the shared bots; your trophies show on your profile for everyone, and the pro standings are the same for all players." : ""}</p>${act}
-    <div class="grid g3 mb" id="cards">${card("cup", "Kuro Cup", "8 players around your MMR. Single elimination, three rounds, best of 1. Like the in-game tournaments.", true)}
-      ${card("major", "Kuro Major", "16 players. Best of 1 until the semifinals, then best of 3.", true)}
-      ${card("pro", "Pro Cup", "The top Grandmasters. Best of 3, final best of 5. Earns pro circuit points.", d.can_pro, `Grandmasters only (top 50, ${d.gm_cut} MMR right now)`)}</div>
-    <div class="grid g2e"><div class="panel"><h2>Pro circuit standings</h2>${pro}</div><div class="panel"><h2>Past and running tournaments</h2>${list}</div></div>`;
-  $("#cards").onclick = async (ev) => { const k = ev.target.dataset.kind; if (!k || ev.target.disabled) return;
-    try { const r = await api("event_start", { kind: k }); S.state = null; await refreshState(); go("event/" + r.event.id); } catch (e) { toast(e.message); } };
+  $("#page").innerHTML = `<h1>Tournaments</h1><p class="sub">Your own series are real games. Everyone else's are played out by the ladder. Tournament games never change MMR.</p>${act}
+    <div class="panel mb violet-edge"><h2>Your pro path</h2>${path}<p class="small muted" style="margin:8px 0 0">Challengers (tier 2) → Pro League (tier 1) → Kuro World Cup.${sat ? ` Next circuit week: ${esc(sat)}.` : ""}</p></div>
+    <div class="grid g2e mb" id="cards">${card("cup", "Kuro Cup", "Casual. 8 players around your MMR, single elimination, best of 1. Play as many as you like for small trophies.", !a, a ? "Finish your current tournament first" : "Enter")}
+      ${card("challengers", "Challengers Open", "Tier 2. 16 players around your level, best of 1, then best of 3. Earns Challengers points. One a week.", openOk, openWhy)}</div>
+    ${kwc}
+    <div class="grid g2e mb"><div class="panel"><h2>Pro League standings</h2>${league}<p class="small muted" style="margin:8px 0 0">The bottom ${c.movers || 4} drop to Challengers when the act ends.</p></div>
+      <div class="panel"><h2>Challengers standings</h2>${chl}<p class="small muted" style="margin:8px 0 0">The top ${c.movers || 4} move up to the Pro League when the act ends.</p>${log ? `<h3 class="mt8">Last moves</h3>${log}` : ""}</div></div>
+    <div class="panel"><h2>Past and running tournaments</h2>${list}</div>`;
+  $("#cards").onclick = async (ev) => { const kd = ev.target.dataset.kind; if (!kd || ev.target.disabled) return;
+    try { const r = await api("event_start", { kind: kd }); S.state = null; await refreshState(); go("event/" + r.event.id); } catch (e) { toast(e.message); } };
   if ($("#playevent")) $("#playevent").onclick = () => queue("event", {});
   if ($("#leave")) $("#leave").onclick = async () => { if (confirm("Withdraw from this tournament? Your current series counts as a loss.")) { await api("event_leave", {}); S.state = null; await refreshState(); pageEvents(); } };
 }
@@ -743,7 +922,7 @@ function showOnboarding() {
     $("#modalbox").innerHTML = `${head}
       <label class="field">Your race<div class="seg" id="orace">${["terran", "zerg", "protoss", "random"].map((r) => `<button class="${race === r ? "on" : ""}" data-v="${r}">${cap(r)}</button>`).join("")}</div></label>
       <p class="small muted">Everyone starts on the same hidden MMR, bots included. Your five placement games are worth 300 to 500 MMR each, so your results alone decide where you land. Bots start from that same line and unlock their skill only by playing.</p>
-      <p class="small muted">Your league is your place on the ladder, not a fixed MMR number: Masters is the top 11% (the best 50 are Grandmaster), then Diamond 21%, Platinum 15%, Gold 15%, Silver 18%, Bronze 20%. The ladder gets stronger as everyone improves, so the same league takes more skill later on.</p>
+      <p class="small muted">Each league is a set MMR line, the same for everyone. Grandmaster is the top 50 players on the ladder at any time, even if some of them are not at the Masters line yet. MMR comes only from results against the rest of the ladder, so the same league takes more skill as everyone improves.</p>
       <p class="small muted">The ladder runs in acts and episodes. An act is a calendar month and ends in a soft reset: every MMR moves a quarter of the way back to the start, then five small placement games. Every third act opens a new episode, a hard reset with everyone back on the starting MMR.</p>
       <label class="field">Which server do you usually play on?<div class="seg" id="oregion">${Object.entries(RNAME).map(([k, n]) => `<button class="${region === k ? "on" : ""}" data-v="${k}">${n}</button>`).join("")}</div></label>
       <div class="row wrap"><button class="btn red" id="ogo">${shared ? "Join" : "Start"}</button>${shared ? `<button class="btn ghost" id="oback">Back to my private ladder</button>` : ""}</div>`;
@@ -842,7 +1021,7 @@ async function pageLearn(arg) {
     const refT = `<table><thead><tr><th></th><th class="r">Workers at 6:00</th><th class="r">Supply at 8:00</th><th class="r">Unspent at 6:00</th></tr></thead><tbody>
       <tr class="me"><td><b>You</b> <span class="muted small">(your last ${mine.games || 0} games, any race)</span></td><td class="r num"><b>${n(mine.wrk6)}</b></td><td class="r num"><b>${n(mine.sup8)}</b></td><td class="r num"><b>${n(mine.unspent)}</b><span class="dim small"> avg</span></td></tr>
       ${ref.map((r) => `<tr><td><span class="lg-${r.league}">${esc(r.label)}</span>${r.same_race ? "" : ` <span class="dim small">all races</span>`}</td><td class="r num">${n(r.wrk6)}</td><td class="r num">${n(r.sup8)}</td><td class="r num">${n(r.unsp6)}</td></tr>`).join("")}</tbody></table>`;
-    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's leagues are shares of its own ladder, so early in an episode a league here is easier to reach than the table suggests, and later on it can be harder. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
+    body = `<div class="panel mb"><h2>Your numbers next to real ${esc(R.name)} players</h2><p class="muted small">Medians from real ranked games at each league. These are the regular NA/EU leagues. KuroLadder's MMR comes only from results on its own ladder, so early in an episode a league here is easier to reach than the table suggests, and later on it can be harder. Where there weren't enough ${esc(R.name)} games to trust, the row uses every race together. Workers at 6:00 and supply at 8:00 are where most climbing comes from.</p>${refT}</div>`
       + C.climb.map((c) => { const here = c.league === myLeague || (myLeague === "grandmaster" && c.league === "masters");
         return `<div class="panel mb ${here ? "red" : ""}"><div class="row spread"><h2 style="margin:0"><span class="lg-${c.league}">${LNAME[c.league]}</span> <span class="dim">to</span> <span class="lg-${c.to}">${LNAME[c.to]}</span></h2>${here ? `<span class="badge red">You are here</span>` : ""}</div>
         <p class="muted mt8">${inlineMd(c.why)}</p>${md(c.fix.map((f) => "- " + f).join("\n"))}
