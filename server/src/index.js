@@ -800,7 +800,9 @@ async function proView(env, now) {
 
 // A human finished a tournament in their app: remember the trophy, and pro points for a Pro Cup Open.
 async function trophy(env, p, body, now) {
-  const kind = ["cup", "major", "pro"].includes(body.kind) ? body.kind : null;
+  // cup is the casual Kuro Cup; challengers, pro_league and kwc are the pro circuit (1.8 on); major and pro
+  // are the old Kuro Major and Pro Cup, still taken from apps older than 1.8
+  const kind = ["cup", "major", "pro", "challengers", "pro_league", "kwc"].includes(body.kind) ? body.kind : null;
   const place = String(body.place || "");
   if (!kind || !(place in PRO_PLACES)) return fail(400, "Unknown tournament result.");
   const rec = safeParse(p.rec);
@@ -1038,6 +1040,10 @@ const ACHIEVEMENTS = [
   { id: "cup_champ", name: "Cup champion", desc: "Win a Kuro Cup.", title: "Cup Champion" },
   { id: "major_champ", name: "Major champion", desc: "Win a Kuro Major.", title: "Major Champion" },
   { id: "pro_champ", name: "Pro champion", desc: "Win a Pro Cup.", title: "Pro Champion" },
+  { id: "challengers_champ", name: "Challenger", desc: "Win a Challengers Open.", title: "Challenger" },
+  { id: "turn_pro", name: "Turned pro", desc: "Make it into the Pro League.", title: "Pro" },
+  { id: "pro_league_champ", name: "Pro League champion", desc: "Win a Pro League week.", title: "Pro League Champion" },
+  { id: "kwc_champ", name: "World champion", desc: "Win the Kuro World Cup.", title: "World Champion" },
 ];
 const ACH = Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]));
 const LEAGUE_KEYS = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"];
@@ -1070,12 +1076,15 @@ function actNo(key, nowKey, nowNo) {
 function fillActNos(g, nowKey, nowNo) {
   for (const [k, v] of Object.entries(g.acts || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
   for (const [k, v] of Object.entries(g.champ || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
+  for (const [k, v] of Object.entries(g.pro || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
 }
-// The titles a player can wear besides achievement titles: "act:<month>" and "champ:<month>:<kind>".
+// The titles a player can wear besides achievement titles: "act:<month>", "champ:<month>:<kind>" and
+// "pro:<month>" (a pro in the Pro League that act).
 function titleOk(g, id) {
   if (ACH[id]) return !!(ACH[id].title && g.ach[id]);
   const [kind, key, ev] = String(id).split(":");
   if (kind === "act") return !!(g.acts && g.acts[key] && g.acts[key].no != null);
+  if (kind === "pro") return !!(g.pro && g.pro[key] && g.pro[key].no != null && g.pro[key].tier === "t1");
   if (kind === "champ") return !!(g.champ && g.champ[key] && g.champ[key].no != null && (g.champ[key].won || {})[ev] > 0);
   return false;
 }
@@ -1466,6 +1475,18 @@ export default {
         const hook = body.webhook === undefined ? (p.webhook || "") : cleanHook(body.webhook);
         // a title is worn only if the achievement behind it has been earned; "" takes it off
         const g = progOf(p);
+        // the pro circuit runs in the app; it tells us the player's tier for this act ("t1" a pro, "t2" Challengers)
+        if (body.pro_tier !== undefined) {
+          const tier = ["t1", "t2"].includes(body.pro_tier) ? body.pro_tier : "";
+          const sm = await getMeta(env, ["season_key", "season_no"], now);
+          const pro = (g.pro ||= {});
+          const was = pro[sm.season_key];
+          // a pro stays a pro for the whole act, even if a later report says otherwise
+          if (tier && !(was && was.tier === "t1")) pro[sm.season_key] = { no: Number(sm.season_no) || 0, tier };
+          if (tier === "t1") grant(g, "turn_pro", now);
+          const keys = Object.keys(pro).sort();
+          for (const k of keys.slice(0, Math.max(0, keys.length - 36))) delete pro[k];
+        }
         if (body.title !== undefined) {
           const want = String(body.title || "");
           if (want && !ACH[want]) { const sm = await getMeta(env, ["season_key", "season_no"], now); fillActNos(g, sm.season_key, Number(sm.season_no) || 0); }

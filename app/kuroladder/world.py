@@ -224,11 +224,6 @@ class World:
         done = set(st.get("world_events", []) or [])
         try:
             rows = self.L.events.list(15)
-            cache = getattr(self.L, "pro_cache", None)
-            if cache and cache[1]:
-                for e in cache[1].get("events") or []:
-                    rows.append(dict(id=-int(e["id"]), kind="pro", name=e["name"], status="finished", champion=e.get("champion"),
-                                     champion_pid=e.get("champion_pid"), player=False, player_place=None))
         except Exception:
             return
         fresh = []

@@ -198,7 +198,7 @@ def progress_view(prog) -> dict:
     prog = prog or {}
     races = {r: level_of((prog.get("rx") or {}).get(r, 0)) for r in ("terran", "zerg", "protoss")}
     return dict(xp=int(prog.get("xp") or 0), account=level_of(prog.get("xp")), races=races, achievements=prog.get("ach") or {},
-                title=prog.get("title"), acts=prog.get("acts") or {}, champ=prog.get("champ") or {}, games=int(prog.get("g") or 0), wins=int(prog.get("w") or 0))
+                title=prog.get("title"), acts=prog.get("acts") or {}, champ=prog.get("champ") or {}, pro=prog.get("pro") or {}, games=int(prog.get("g") or 0), wins=int(prog.get("w") or 0))
 
 
 def expected(ra: float, rb: float) -> float:

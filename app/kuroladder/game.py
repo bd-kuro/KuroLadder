@@ -13,6 +13,7 @@ from . import events as ev
 from . import replay as replay_mod
 from . import learn, roster, winutil
 from .world import World
+from .circuit import Circuit, CIRCUIT_KINDS
 from .core import (START_MMR, GM_SIZE, is_gm, lines_from, set_lines, sr_offset, lines as league_lines, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
                    rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act, progress_view,
@@ -133,6 +134,7 @@ class Ladder:
         self.rng = rng or random.Random()
         self.setup_world()
         self.events = ev.Events(self.store, self.sim)
+        self.circuit = Circuit(self)
         self.living = World(self)
         self.current = None             # the match being found / played / reviewed
         self.last_tick = 0.0
@@ -303,7 +305,7 @@ class Ladder:
                    wins=p["wins"], losses=p["losses"], s_wins=p["s_wins"], s_losses=p["s_losses"],
                    streak=p["streak"], best_streak=p.get("best_streak", 0), trophies=p.get("trophies", {}),
                    progress=progress_view(p.get("prog")) if self.online else None, avatar_url=self.avatar_url(None, p.get("avatar")),
-                   races=self.races_view(p), career=career(p))
+                   races=self.races_view(p), career=career(p), pro=self.circuit.is_pro(0))
         if p.get("ranked"):
             rank = self.sim.rank_of(p["mmr"])
             cut = self.sim.gm_cut()
@@ -366,10 +368,6 @@ class Ladder:
             cur = season_bounds(now)[0]
             if self.store.get("season") != cur:
                 self.on_month(self.store.get("season"), cur, now)
-            try:
-                self.events.ensure_weekly_pro(now)
-            except Exception:
-                pass
             return n
 
     def on_month(self, old_key, new_key, ts):
@@ -390,7 +388,10 @@ class Ladder:
                     summary.update(mmr=round(p["mmr"]), rank=rank, league=league_label(p["mmr"], gm),
                                    league_key=league_of(p["mmr"], gm)[0], wins=p["s_wins"], losses=p["s_losses"],
                                    peak=round(p.get("season_peak", p["mmr"])))
-                summary["pro"] = self.events.pro_standings(old_key, p["name"])[:8]
+                try:
+                    summary["pro"] = self.circuit.view_rows(self.circuit.league_rows(old_key), 8)
+                except Exception:
+                    summary["pro"] = []
                 self.store.run("INSERT OR REPLACE INTO seasons(key, summary) VALUES(?,?)", (old_key, json.dumps(summary)))
             if old_key:
                 self.store.set("season_no", int(self.store.get("season_no", 0) or 0) + 1)
@@ -410,6 +411,11 @@ class Ladder:
                 p[k] = v
             self.save_player(p)
             self.store.set("season", new_key)
+
+    def act_info(self, now=None):
+        """The act the pro circuit runs in: its key, when it starts and ends, and its number."""
+        key, start, end = season_bounds(now or time.time())
+        return dict(key=key, start=start, end=end, no=int(self.store.get("season_no", 0) or 0))
 
     def season_view(self):
         key, start, end = season_bounds(time.time())
@@ -431,7 +437,7 @@ class Ladder:
                     sub=league_label(b["mmr"]) if ranked and gm_below_masters(b["mmr"], gm) else None,
                     online=(b["id"] in self.sim.sessions) if b["id"] else True, in_game=bool(live),
                     is_player=bool(b.get("is_player")), human=bool(b.get("human")), friend=bool(b.get("friend")),
-                    region=self.region_of(b))
+                    region=self.region_of(b), pro=self.circuit.is_pro(0 if b.get("is_player") else b["id"]))
 
     @staticmethod
     def region_of(b):
@@ -582,7 +588,7 @@ class Ladder:
                    career_losses=pv["career"]["losses"],
                    joined=self.store.get("season", ""), retired=False, background="That's you", activity="", met=0,
                    total=len(self.sim.standings()) + 1, trophies=p.get("trophies", {}), trophy_log=p.get("trophy_log", [])[:30],
-                   progress=pv.get("progress"), avatar_url=pv.get("avatar_url"), races=pv["races"])
+                   progress=pv.get("progress"), avatar_url=pv.get("avatar_url"), races=pv["races"], pro=pv.get("pro", False))
         rows = self.store.q("SELECT id, ts, kind, opp_id, opp_name, opp_race, opp_mmr, my_race, map, outcome, delta, duration, placement "
                             "FROM matches WHERE outcome IN ('win','loss') ORDER BY ts DESC LIMIT ? OFFSET ?", (per, max(0, int(page)) * per))
         out["history"] = [dict(ts=m["ts"], opp=m["opp_name"], opp_id=m["opp_id"], opp_race=m["opp_race"], my_race=m["my_race"],
@@ -641,6 +647,11 @@ class Ladder:
     def world_tick(self):
         """News, inbox and the rest of the living world (from the background thread, every few minutes)."""
         with self.lock:
+            try:
+                self.circuit.tick()
+            except Exception:
+                import traceback
+                self.store.set("circuit_error", traceback.format_exc()[-2000:])
             return self.living.tick()
 
     def world_view(self, pid=None):
@@ -730,7 +741,7 @@ class Ladder:
                     mmr=round(b["mmr"]) if ranked else None, real_mmr=b["mmr"], rank=rank, ranked=ranked,
                     league=league_of(b["mmr"], gm)[0] if ranked else "unranked", tier=league_of(b["mmr"], gm)[1] if ranked else 0,
                     league_name=league_label(b["mmr"], gm) if ranked else "Unranked",
-                    wins=b["s_wins"], losses=b["s_losses"], streak=b["streak"],
+                    wins=b["s_wins"], losses=b["s_losses"], streak=b["streak"], pro=self.circuit.is_pro(b["id"]),
                     h2h=[sum(1 for m in met if m["outcome"] == "win"), sum(1 for m in met if m["outcome"] == "loss")])
         if met:
             card.update(style_name=roster.STYLE_NAMES[b["style"]], style_blurb=roster.STYLE_BLURB[b["style"]])
@@ -1228,7 +1239,7 @@ class Ladder:
         if not place:
             return None
         e = self.events.get(eid)
-        kind = e["kind"]
+        kind = {"challengers_open": "challengers"}.get(e["kind"], e["kind"])
         tro = p.setdefault("trophies", {})
         key = f"{kind}:{place}"
         if not st.get("awarded"):
@@ -1710,26 +1721,29 @@ class Ladder:
     def events_view(self):
         with self.lock:
             self.tick()
+            try:
+                self.circuit.tick()
+            except Exception:
+                pass
             p = self.player()
-            pv = self.player_view()
-            key = season_bounds(time.time())[0]
-            return dict(active=self.event_brief(), list=self.events.list(40),
-                        can_pro=bool(pv.get("gm")), ranked=bool(p.get("ranked")),
-                        pro=self.events.pro_standings(key, p["name"])[:20], gm_cut=round(self.sim.gm_cut()),
-                        trophies=p.get("trophies", {}))
+            return dict(active=self.event_brief(), list=self.events.list(40), ranked=bool(p.get("ranked")),
+                        circuit=self.circuit.view(), trophies=p.get("trophies", {}))
 
     def start_event(self, kind):
+        """kind: cup (a Kuro Cup around your MMR) or challengers (your weekly Challengers Open)."""
         with self.lock:
             p = self.player()
             if not p.get("onboarded"):
                 raise ValueError("Set up your profile first.")
-            if kind not in ("cup", "major", "pro"):
+            if kind not in ("cup", "challengers"):
                 raise ValueError("Unknown tournament type.")
-            if kind == "pro" and not self.player_view().get("gm"):
-                raise ValueError("Pro Cups are for Grandmasters. Reach the top 50 first.")
             self.tick()
-            pe = dict(name=p["name"], race=p["race"], mmr=p["mmr"])
-            e = self.events.create_for_player(kind, pe)
+            if kind == "challengers":
+                self.circuit.tick(force=True)
+                e = self.circuit.open_for_player()
+            else:
+                pe = dict(name=p["name"], race=p["race"], mmr=p["mmr"])
+                e = self.events.create_for_player(kind, pe)
             return self.event_view(e["id"])
 
     def leave_event(self):

@@ -548,6 +548,10 @@ class OnlineLadder(Ladder):
                 total=len(self.sim.standings()) + 1, human=human, trophies=(rec.get("trophies") or {}) if human else {},
                 progress=progress_view(rec.get("prog")) if human else None,
                 avatar_url=self.avatar_url(pid, who.get("avatar")) if human else None)
+            if human:
+                # another player's tier is their own app's: the server keeps it for the act
+                key = ((self.world or {}).get("season") or {}).get("key")
+                out["pro"] = ((((rec.get("prog") or {}).get("pro") or {}).get(key) or {}).get("tier") == "t1")
             if human and isinstance(who.get("races"), dict):
                 rows = []
                 for race in RACE_KEYS:
@@ -980,19 +984,35 @@ class OnlineLadder(Ladder):
         return data
 
     def events_view(self):
-        pro = self.pro_data()
-        with self.lock:
-            p = self.player()
-            pv = self.player_view()
-            me = self.sim.me_id
-            standings = [dict(r, pid=0 if r["pid"] == me else r["pid"]) for r in pro.get("standings") or []]
-            mine = self.events.list(40)
-            shared = [dict(id=-int(e["id"]), kind="pro", name=e["name"], created=e["ts"], finished=e["ts"], status="finished",
-                           season=pro.get("season"), champion=e["champion"], champion_pid=e["champion_pid"], player=False, player_place=None)
-                      for e in pro.get("events") or []]
-            rows = sorted(mine + shared, key=lambda e: -(e.get("created") or 0))[:40]
-            return dict(active=self.event_brief(), list=rows, can_pro=bool(pv.get("gm")), ranked=bool(p.get("ranked")),
-                        pro=standings[:20], gm_cut=round(self.sim.gm_cut()), trophies=p.get("trophies", {}), shared=True)
+        out = super().events_view()
+        out["shared"] = True
+        return out
+
+    def act_info(self, now=None):
+        """The shared ladder's act (the service decides when acts turn over). None until it has been reached."""
+        s = (self.world or {}).get("season") or {}
+        key = s.get("key")
+        if not key:
+            return None
+        y, m = (int(x) for x in key.split("-"))
+        start = time.mktime((y, m, 1, 0, 0, 0, 0, 0, -1))
+        end = s.get("ends") or season_bounds(start + 86400)[2]
+        return dict(key=key, start=start, end=end, no=int(s.get("no") or 0))
+
+    def report_pro_tier(self, tier):
+        """Tell the service my pro circuit tier for this act, once each time it changes."""
+        info = self.act_info()
+        if not info:
+            return
+        mark = f"{info['key']}:{tier or ''}"
+        if self.store.get("pro_tier_sent") == mark:
+            return
+        try:
+            r = self.net.call("/me", dict(pro_tier=tier or ""), timeout=8)
+            self.store.set("pro_tier_sent", mark)
+            self.take_me((r or {}).get("me"))
+        except NetError:
+            pass
 
     def event_view(self, eid):
         eid = int(eid)
@@ -1013,10 +1033,12 @@ class OnlineLadder(Ladder):
         out = super().finish_event(eid, st, p)
         if out and fresh:
             e = self.events.get(eid) or {}
-            kind = {"pro_player": "pro"}.get(e.get("kind"), e.get("kind"))
+            kind = {"pro_player": "pro", "challengers_open": "challengers"}.get(e.get("kind"), e.get("kind"))
             try:
                 tr = self.net.call("/trophy", dict(kind=kind, place=out["place"], event=out["name"]), timeout=8)
                 self.take_me((tr or {}).get("me"))
+                # the caller saves p after this: keep the titles and achievements the service just sent
+                p["prog"] = self.player().get("prog")
                 self.pro_cache = (0.0, None)
             except NetError:
                 pass

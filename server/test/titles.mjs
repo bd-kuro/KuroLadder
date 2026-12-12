@@ -48,4 +48,29 @@ assert.equal((await call(env, "/me", { title: "champ:2027-01:major" }, { token: 
 // achievement titles still work
 assert.equal((await call(env, "/me", { title: "first_win" }, { token: tok, now: t })).status, 200);
 assert.equal((await call(env, "/me", { title: "wins_250" }, { token: tok, now: t })).status, 400);
+// the pro circuit (1.8): tiers, pro titles and circuit trophies, no Grandmaster needed
+assert.equal((await call(env, "/me", { title: "pro:2027-01" }, { token: tok, now: t })).status, 400);
+ok = await call(env, "/me", { pro_tier: "t2" }, { token: tok, now: t });
+assert.equal(ok.status, 200, JSON.stringify(ok.data));
+assert.deepEqual(ok.data.me.rec.prog.pro["2027-01"], { no: 0, tier: "t2" });
+assert.equal((await call(env, "/me", { title: "pro:2027-01" }, { token: tok, now: t })).status, 400, "Challengers is no pro title");
+ok = await call(env, "/me", { pro_tier: "t1" }, { token: tok, now: t });
+assert.equal(ok.data.me.rec.prog.pro["2027-01"].tier, "t1");
+assert.ok(ok.data.me.rec.prog.ach.turn_pro, "turned pro");
+ok = await call(env, "/me", { pro_tier: "t2" }, { token: tok, now: t });
+assert.equal(ok.data.me.rec.prog.pro["2027-01"].tier, "t1", "a pro stays a pro for the act");
+assert.equal((await call(env, "/me", { title: "pro:2027-01" }, { token: tok, now: t })).status, 200);
+assert.equal((await call(env, "/me", { pro_tier: "boss" }, { token: tok, now: t })).status, 200);
+for (const kind of ["challengers", "pro_league", "kwc"]) {
+  t += 600;
+  const x = await call(env, "/trophy", { kind, place: "Champion", event: kind }, { token: tok, now: t });
+  assert.equal(x.status, 200, kind + " " + JSON.stringify(x.data));
+  assert.equal(x.data.me.rec.prog.champ["2027-01"].won[kind], 1);
+  assert.ok(x.data.me.rec.prog.ach[kind + "_champ"], kind + "_champ");
+}
+assert.equal((await call(env, "/me", { title: "champ:2027-01:kwc" }, { token: tok, now: t })).status, 200);
+assert.equal((await call(env, "/me", { title: "turn_pro" }, { token: tok, now: t })).status, 200);
+assert.equal((await call(env, "/trophy", { kind: "nope", place: "Champion" }, { token: tok, now: t + 900 })).status, 400);
+// circuit trophies earn no points in the old shared Pro Cup table
+assert.equal((await sql(env, "SELECT COUNT(*) AS n FROM pro_points"))[0].n, 0);
 console.log("titles: all checks passed");
