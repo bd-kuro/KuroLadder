@@ -1,7 +1,7 @@
 {
- "version": "1.8.0",
- "notes": "The pro path, a living ladder, and leagues on fixed lines.\nPro circuit: Challengers (tier 2) opens once your best MMR this act reaches Diamond. Enter one Challengers Open a week; the top 4 at the act's end move up to the Pro League (tier 1), and the bottom 4 pros drop. The 16 pros play every Saturday at 20:00, and once an episode they play the Kuro World Cup. Pros wear a gold crest next to their name. The Kuro Major and Pro Cup are gone; the Kuro Cup stays.\nLeagues sit on fixed MMR lines again. Grandmaster is always the top 50; a Grandmaster under the Masters line shows as (GM) with their real league.\nTitles: act titles like E1 A2 Diamond 1, tournament titles like E1 A2 Challengers Champion and E1 KWC Champion, and E1 A2 T1 Pro.\nLadder news, an inbox, rivals, bot stories, a promotion screen, an act recap, a trophy reveal and a trophy shelf on your profile.",
+ "version": "1.8.1",
+ "notes": "Entering a game: the game window is now put back on screen and given the keyboard and mouse within about a third of a second if it starts minimized or something else takes focus while it loads. Before, a game that started minimized could sit there until you clicked it on the taskbar.\nThe mouse is kept inside your game while it has focus (fullscreen and windowed fullscreen), and let go the moment you alt-tab out. Turn it off in Settings: Keep the mouse inside the game.\nPro circuit: the Saturday 20:00 check no longer runs late after the clocks change.",
  "file": "update/KuroLadder_update.zip",
- "size": 436746,
- "sha256": "516558fdad45581f5f0776957814f0d8dcc5aded4a6a4f807718eb4668843304"
+ "size": 436660,
+ "sha256": "6d168e294f5d3432ae9fb52a39205a48fdbb74596b7293a9a9f6bd637b23b9a8"
 }

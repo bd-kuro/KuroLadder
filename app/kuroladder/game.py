@@ -22,7 +22,7 @@ from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
                         veto_map="", maps_off="", search_feel=True, browser="auto", discord_webhook="", share_results=True,
-                        display_mode="", gamma=0.0, window_size="1920x1080")
+                        display_mode="", gamma=0.0, window_size="1920x1080", confine_cursor=True)
 DISPLAY_MODES = ("fullscreen", "borderless", "windowed")
 WINDOW_SIZES = ("1280x720", "1600x900", "1920x1080", "2560x1440")
 
@@ -909,7 +909,7 @@ class Ladder:
                 fullscreen=s["display_mode"] != "windowed", display_mode=s["display_mode"], gamma=s["gamma"],
                 window_size=[int(x) for x in s["window_size"].split("x")],
                 gamma_save=os.path.join(data_dir(), "gamma_restore.json"), keep_open=bool(s.get("keep_open", True)),
-                mute_bot=bool(s.get("mute_bot", True)),
+                mute_bot=bool(s.get("mute_bot", True)), confine_cursor=bool(s.get("confine_cursor", True)),
                 replay_path=os.path.join(replays, replay_name),
                 status_path=os.path.join(d, "status.json"), result_path=os.path.join(d, "result.json"),
                 close_signal_path=os.path.join(d, "close.signal"), log_dir=os.path.join(data_dir(), "logs"),

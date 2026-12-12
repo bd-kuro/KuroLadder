@@ -858,6 +858,7 @@ async function pageSettings() {
         <p class="small muted" id="gnote" style="margin:0 0 14px"></p>
         ${tg("keep_open", "Keep StarCraft II open after the game", "Your window stays so you can look around. It closes when you start the next game or close it yourself.")}
         ${tg("mute_bot", "Mute the opponent's hidden game window", "The bot runs in a second, small StarCraft II window behind yours.")}
+        ${tg("confine_cursor", "Keep the mouse inside the game", "Fullscreen and windowed fullscreen only. The mouse is held in your game while it has focus, and let go the moment you alt-tab out.")}
         ${tg("search_feel", "Short search before a match", "A few seconds of searching, like a real queue.")}
         ${tg("discord", "Show KuroLadder on Discord", "Rich Presence: your league and who you are playing.")}</div></div>
     <div class="grid g2e mt"><div class="panel"><h2>App window</h2>

@@ -91,6 +91,10 @@ def _user32():
         u.GetSystemMetrics.restype = ctypes.c_int
         u.SetActiveWindow.argtypes = [wintypes.HWND]
         u.SetActiveWindow.restype = wintypes.HWND
+        u.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
+        u.ClipCursor.restype = wintypes.BOOL
+        u.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        u.GetWindowPlacement.restype = wintypes.BOOL
         _U32 = u
     return _U32
 
@@ -128,18 +132,64 @@ def win_tuck_away(pid, x, y):
 
 
 def win_main_window(pid):
-    """The biggest visible window of a process (the game itself)."""
+    """The biggest visible window of a process (the game itself). A minimized window reports a tiny
+    rectangle far off screen, so for those the size it will have when restored is what counts."""
     import ctypes
     from ctypes import wintypes
+
+    class WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                    ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT), ("rcNormalPosition", wintypes.RECT)]
+
     user32 = _user32()
     best, area = None, -1
     for hwnd in win_windows_of(pid):
         r = wintypes.RECT()
-        if user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        ok = False
+        if user32.IsIconic(hwnd):
+            wp = WINDOWPLACEMENT()
+            wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+            if user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+                r, ok = wp.rcNormalPosition, True
+        if not ok:
+            ok = bool(user32.GetWindowRect(hwnd, ctypes.byref(r)))
+        if ok:
             a = max(0, r.right - r.left) * max(0, r.bottom - r.top)
             if a > area:
                 best, area = hwnd, a
     return best
+
+
+def win_has_game(pid):
+    """True only when the player's game is the foreground window AND is not minimized. A fullscreen
+    game can be minimized and still count as the foreground window; that state used to pass for
+    'has focus', so nothing put the game back on screen until you clicked it on the taskbar."""
+    try:
+        user32 = _user32()
+        hwnd = win_main_window(pid)
+        return bool(hwnd) and win_foreground_pid() == pid and not user32.IsIconic(hwnd)
+    except Exception:
+        return False
+
+
+def win_clip_cursor(pid=None):
+    """Keep the mouse inside the player's game (pid) or let it go (None). Windows drops the limit by
+    itself whenever another window comes to the front, so this is put back on every look."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = _user32()
+        if pid is None:
+            return bool(user32.ClipCursor(None))
+        hwnd = win_main_window(pid)
+        r = wintypes.RECT()
+        if not hwnd or user32.IsIconic(hwnd) or not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return False
+        if r.right - r.left < 320 or r.bottom - r.top < 200:
+            return False
+        return bool(user32.ClipCursor(ctypes.byref(r)))
+    except Exception:
+        return False
 
 
 def win_focus(pid):
@@ -328,60 +378,90 @@ GAMMA = {"plan": None}
 
 
 async def window_keeper(bot_pid, human_pid, bot_xy):
-    """For the whole game: keep the bot's window buried and muted. If it ever steals focus,
-    hand focus straight back to the player's game."""
+    """For the whole game: keep the bot's window buried and muted, and keep the player's game on
+    screen with the keyboard and mouse. Three things can go wrong, all seen in real logs:
+      - the game starts minimized (still 'the foreground window', but off screen);
+      - something else takes focus while it loads (the browser, a taskbar pop-up, the bot's client);
+      - the mouse is not held inside the game after either of those, so it slides off the window.
+    So: 'has the game' means foreground AND not minimized; until that has held for a while the game is
+    handed focus on every look (fast at first); and while it has focus the mouse is kept inside it
+    unless the player turned that off (setting confine_cursor) or plays in a plain window."""
     if sys.platform != "win32":
         return
     muted = False
     t0 = time.time()
-    held = 0            # consecutive checks the player's game has had focus
+    held = 0            # consecutive looks at which the player's game has been on screen with focus
     settled = False
     diag = []
-    while True:
-        try:
-            win_tuck_away(bot_pid, *bot_xy)
-            if not muted and CFG.get("mute_bot", True):
-                muted = win_mute(bot_pid)
-            if human_pid:
-                win_mute(human_pid, False)          # the player's game must never be the silent one
-            plan = GAMMA.get("plan")
-            if human_pid and plan and plan.get("how") == "monitor" and not plan["done"] and plan.get("save"):
-                hwnd = win_main_window(human_pid)
-                if hwnd:
-                    import gamma
-                    plan["done"] = True
-                    plan["report"] = gamma.apply(hwnd, plan["gamma"], plan["save"])
-                    STATUS["gamma"] = plan["report"]
-                    log("gamma:", plan["report"])
-            if human_pid:
-                fg = win_foreground_pid()
-                if not settled:
-                    # Until the game has clearly got focus (or 75 s pass), keep handing it over.
-                    front = ""
-                    if fg == human_pid:
-                        held += 1
-                    else:
-                        held = 0
-                        front = win_foreground_name()
+    clip = bool(CFG.get("confine_cursor", True)) and display_mode() != "windowed"
+    clipped = False
+    tried = 0.0
+    try:
+        while True:
+            try:
+                win_tuck_away(bot_pid, *bot_xy)
+                if not muted and CFG.get("mute_bot", True):
+                    muted = win_mute(bot_pid)
+                if human_pid:
+                    win_mute(human_pid, False)          # the player's game must never be the silent one
+                plan = GAMMA.get("plan")
+                if human_pid and plan and plan.get("how") == "monitor" and not plan["done"] and plan.get("save"):
+                    hwnd = win_main_window(human_pid)
+                    if hwnd:
+                        import gamma
+                        plan["done"] = True
+                        plan["report"] = gamma.apply(hwnd, plan["gamma"], plan["save"])
+                        STATUS["gamma"] = plan["report"]
+                        log("gamma:", plan["report"])
+                if human_pid:
+                    fg = win_foreground_pid()
+                    has = win_has_game(human_pid)
+                    if not settled:
+                        # Until the game has clearly been on screen with focus (or 75 s pass), keep handing it over.
+                        front = ""
+                        if has:
+                            held += 1
+                        else:
+                            held = 0
+                            front = win_foreground_name()
+                            if time.time() - tried >= 0.3:      # looks are fast, attempts are not: each one taps Alt
+                                tried = time.time()
+                                win_focus(human_pid)
+                                has = win_has_game(human_pid)
+                        d = win_diag(human_pid)
+                        d["t"] = round(time.time() - t0, 1)
+                        if front:
+                            d["taken_by"] = front
+                            d["got_back"] = has
+                        d["on_screen"] = has
+                        if not diag or any(diag[-1].get(k) != d.get(k) for k in ("focused", "minimized", "size", "window", "on_screen")):
+                            diag.append(d)
+                            STATUS["diag"] = diag[-12:]
+                            log("game window:", d)
+                        if (held >= 20 and STATUS.get("phase") == "in_game") or time.time() - t0 > 75:
+                            settled = True
+                    elif fg == bot_pid or (fg == human_pid and not has):
+                        # later in the game: only step in when the bot's client took focus or the game is
+                        # minimized while still being the foreground window. If you alt-tab to something
+                        # else yourself, that is left alone.
+                        log("game window: lost mid-game to", win_foreground_name(), "- handing it back")
                         win_focus(human_pid)
-                    d = win_diag(human_pid)
-                    d["t"] = round(time.time() - t0, 1)
-                    if fg != human_pid:
-                        d["taken_by"] = front
-                    if not diag or any(diag[-1].get(k) != d.get(k) for k in ("focused", "minimized", "size", "window")):
-                        diag.append(d)
-                        STATUS["diag"] = diag[-12:]
-                        log("game window:", d)
-                    if (held >= 8 and STATUS.get("phase") == "in_game") or time.time() - t0 > 75:
-                        settled = True
-                elif fg == bot_pid:
-                    win_focus(human_pid)
-        except Exception:
-            pass
-        await asyncio.sleep(0.5 if not settled else (1.0 if time.time() - t0 < 90 else 4.0))
+                        has = win_has_game(human_pid)
+                    if clip:
+                        if has:
+                            clipped = win_clip_cursor(human_pid) or clipped
+                        elif clipped and fg != human_pid:
+                            win_clip_cursor(None)
+                            clipped = False
+            except Exception:
+                pass
+            # fast looks while the game comes up (that is when focus gets lost), then once a second
+            await asyncio.sleep(0.15 if not settled and time.time() - t0 < 30 else (0.5 if not settled else 1.0))
+    finally:
+        if clipped:
+            win_clip_cursor(None)
 
 
-# --------------------------------------------------------------------------- settings file care
 DISPLAY_KEYS = ("displaymode", "width", "height", "windowstate", "windowx", "windowy", "refreshrate",
                 "windowwidth", "windowheight", "allowwindowrestore")
 

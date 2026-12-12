@@ -35,7 +35,9 @@ def saturdays(start, end):
     """Every Saturday 20:00 (local time) from start up to end."""
     out = []
     t = start
-    while t < end:
+    # look two days past the end: the steps keep the start's time of day, so without this a Saturday
+    # 20:00 was missed until the clock passed that time of day (three hours late after clocks go back)
+    while t < end + 2 * 86400:
         lt = time.localtime(t)
         if lt.tm_wday == 5:
             when = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 20, 0, 0, 0, 0, -1))
