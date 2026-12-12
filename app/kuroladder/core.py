@@ -31,7 +31,7 @@ LEAGUES = [
 DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437]     # Bronze floor, Silver, Gold, Platinum, Diamond, Masters, Masters 1 top
 GM_SIZE = 50
 LINES_MIN_PLAYERS = 20
-PRO_MIN_LADDER = 300          # Pro Cups start once this many players are ranked
+PRO_MIN_LADDER = 300          # the pro circuit starts once this many players are ranked
 _L = dict(lines=list(DEFAULT_LINES), gm_n=0, gm_cut=None, n=0, offset=0.0)
 
 

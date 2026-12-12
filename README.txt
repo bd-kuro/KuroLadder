@@ -39,15 +39,22 @@ THE LADDER
     same as yours. Skill is unlocked by playing (most bots need an act or two to get near their
     ceiling, a few prodigies are much faster), dips while a bot reworks something, slips after
     three days without a game, and drops on a long losing streak or a bad week. Resets never touch it.
-  - Tournaments: Kuro Cup (8 players), Kuro Major (16), and Pro Cups for Grandmasters.
+  - Tournaments: the casual Kuro Cup (8 players, any time) and the pro circuit:
+      Challengers (tier 2) opens once your best MMR this act reaches Diamond. Enter one Challengers
+        Open a week; the top 4 in the Challengers standings at the act's end move up.
+      Pro League (tier 1): 16 pros, bots at first. A bracket every Saturday at 20:00; the bottom 4
+        at the act's end drop to Challengers. Pros wear a gold crest next to their name.
+      Kuro World Cup: once an episode, in its last act's final 7 days, the 16 pros play for it.
 
 PROFILE AND PROGRESS (shared ladder)
   - XP from every rated game: 100 for playing, 60 for a win, up to 60 for time played, 40 for a
     placement game, 100 for your first win of the day. One account level, and a level for each race.
-  - 27 achievements. Some unlock a title you can wear under your name (pick it on your Profile page).
+  - 31 achievements. Some unlock a title you can wear under your name (pick it on your Profile page).
+    Act titles ("E1 A2 Diamond 1"), tournament titles ("E1 A2 Challengers Champion", "E1 KWC Champion")
+    and pro titles ("E1 A2 T1 Pro") can be worn too.
   - The best league you reach in each act is kept as that act's badge.
-  - Trophies are drawn by tournament: Kuro Cup, Kuro Major and Pro Cup each have their own shape,
-    and the metal shows where you finished.
+  - Trophies are drawn by tournament: Kuro Cup, Challengers, Pro League and Kuro World Cup each have
+    their own shape, and the metal shows where you finished. They sit on the trophy shelf on your profile.
   - Profile picture: Profile > Add a picture. PNG, JPEG, WebP or GIF. Still pictures are cropped
     square and shrunk to 256 pixels; a GIF up to 1 MB is kept as it is, so it still moves.
 

@@ -54,7 +54,9 @@ function emblem(league, tier, size) {
 const gmSub = (r) => r.sub || (r.league_name && String(r.league_name).startsWith("(GM) ") ? String(r.league_name).slice(5) : null);
 const leagueText = (r) => gmSub(r) ? `<span class="lg-grandmaster">(GM)</span> <span class="lg-${esc(String(gmSub(r)).split(" ")[0].toLowerCase())}">${esc(gmSub(r))}</span>`
   : `<span class="lg-${esc(r.league)}">${esc(LNAME[r.league] || "")}${r.tier ? " " + r.tier : ""}</span>`;
-const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}`;
+// The pro mark: a gold crest next to the name of every Pro League player (tier 1) this act.
+const PRO_MARK = `<svg class="promark" width="15" height="15" viewBox="0 0 16 16" role="img" aria-label="Pro"><title>Pro: plays in the Pro League this act</title><defs><linearGradient id="pmg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe08a"/><stop offset="1" stop-color="#b07a1a"/></linearGradient></defs><path d="M8 .8 14.6 3v5.1c0 3.6-2.7 6.2-6.6 7.4C4.1 14.3 1.4 11.7 1.4 8.1V3z" fill="url(#pmg)"/><path d="M8 3.6l1.3 2.7 3 .4-2.2 2.1.5 3L8 10.4l-2.6 1.4.5-3-2.2-2.1 3-.4z" fill="#3a2606"/></svg>`;
+const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}${r.pro ? " " + PRO_MARK : ""}`;
 
 /* ---------------------------------------------------------------- navigation */
 const NAV = [["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["inbox", "Inbox"], ["settings", "Settings"]];
@@ -84,6 +86,7 @@ async function render() {
     const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
     if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
+    else maybeTurnedPro();
     $("#main").scrollTop = 0;
   } catch (e) { $("#page").innerHTML = `<div class="panel"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button></div>`; }
 }
@@ -112,11 +115,15 @@ function tileFace(name, size) {
 }
 const face = (p, size) => (p.avatar_url ? `<img class="pfp" width="${size}" height="${size}" src="${esc(p.avatar_url)}" alt="" onerror="this.outerHTML=tileFace(this.dataset.n, ${size})" data-n="${esc(p.name)}">` : tileFace(p.name, size));
 // Trophies: the shape says which tournament (Cup, Major, Pro Cup), the metal says where you finished.
-const TROPHY_KIND = { cup: "Kuro Cup", major: "Kuro Major", pro: "Pro Cup", pro_player: "Pro Cup" };
+const TROPHY_KIND = { cup: "Kuro Cup", major: "Kuro Major", pro: "Pro Cup", pro_player: "Pro Cup", challengers: "Challengers",
+  challengers_open: "Challengers", pro_league: "Pro League", kwc: "Kuro World Cup" };
 const TROPHY_METAL = { Champion: ["#f3cd62", "#a9781c"], "Runner-up": ["#cfd6e0", "#77808d"], "Top 4": ["#d18f5e", "#7d4a26"], "Top 8": ["#7f7890", "#463f55"], "Top 16": ["#5d566c", "#37313f"] };
 function trophyArt(kind, place, size) {
   const [hi, lo] = TROPHY_METAL[place] || TROPHY_METAL["Top 16"], id = "tg" + hashStr(kind + place);
-  const k = kind === "pro_player" ? "pro" : kind;
+  const k = { pro_player: "pro", pro_league: "pro", challengers: "major", challengers_open: "major" }[kind] || kind;
+  if (k === "kwc") {      // the World Cup: a globe held up between two handles, on a tall base
+    return `<svg width="${size}" height="${size}" viewBox="0 -5 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hi}"/><stop offset="1" stop-color="${lo}"/></linearGradient></defs><g fill="url(#${id})"><circle cx="24" cy="9" r="10"/><path d="M13 12c-2 6 1 11 7 13l-1 3h10l-1-3c6-2 9-7 7-13-1 5-5 9-11 9s-10-4-11-9z"/><rect x="18" y="29" width="12" height="3"/><rect x="14" y="32" width="20" height="4"/><rect x="11" y="36" width="26" height="5"/></g><g fill="none" stroke="rgba(0,0,0,.35)" stroke-width="1"><ellipse cx="24" cy="9" rx="4.5" ry="10"/><path d="M14 9h20M15.5 4h17M15.5 14h17"/></g></svg>`;
+  }
   const bowl = k === "cup" ? `<path d="M14 8h20v8a10 10 0 0 1-20 0z"/>`
     : k === "major" ? `<path d="M12 6h24v9a12 12 0 0 1-24 0z"/><path d="M12 8H6a6 6 0 0 0 7 8M36 8h6a6 6 0 0 1-7 8" fill="none" stroke="url(#${id})" stroke-width="2.4"/>`
     : `<path d="M11 6h26v8a13 13 0 0 1-26 0z"/><path d="M11 8H5a7 7 0 0 0 8 9M37 8h6a7 7 0 0 1-8 9" fill="none" stroke="url(#${id})" stroke-width="2.4"/><path d="M24 -3l2.2 4.6 5 .6-3.7 3.4 1 5-4.5-2.6-4.5 2.6 1-5L16.8 2.2l5-.6z"/>`;
@@ -125,7 +132,7 @@ function trophyArt(kind, place, size) {
     : `<rect x="22" y="26" width="4" height="5"/><rect x="16" y="31" width="16" height="3"/><rect x="13" y="34" width="22" height="3"/><rect x="10" y="37" width="28" height="4"/>`;
   return `<svg width="${size}" height="${size}" viewBox="0 -5 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hi}"/><stop offset="1" stop-color="${lo}"/></linearGradient></defs><g fill="url(#${id})">${bowl}${stem}</g></svg>`;
 }
-const TROPHY_ORDER = ["pro", "pro_player", "major", "cup"], PLACE_ORDER = ["Champion", "Runner-up", "Top 4", "Top 8", "Top 16"];
+const TROPHY_ORDER = ["kwc", "pro_league", "challengers", "challengers_open", "pro", "pro_player", "major", "cup"], PLACE_ORDER = ["Champion", "Runner-up", "Top 4", "Top 8", "Top 16"];
 const troBadges = (o) => Object.entries(o || {}).map(([k, v]) => { const [kind, place] = k.split(":"); return [kind, place, v]; })
   .sort((x, y) => TROPHY_ORDER.indexOf(x[0]) - TROPHY_ORDER.indexOf(y[0]) || PLACE_ORDER.indexOf(x[1]) - PLACE_ORDER.indexOf(y[1]))
   .map(([kind, place, v]) => `<span class="trophy" title="${esc(TROPHY_KIND[kind] || kind)}: ${esc(place)}">${trophyArt(kind, place, 40)}<span><b>${esc(TROPHY_KIND[kind] || kind)}</b><br><span class="muted">${esc(place)}${v > 1 ? " ×" + v : ""}</span></span></span>`).join("");
@@ -156,7 +163,12 @@ function titleText(cat, prog, id) {
   }
   if (kind === "champ") {
     const v = (prog.champ || {})[key], no = actNoOf(key, v); if (!v || no == null || !((v.won || {})[ev] > 0)) return "";
+    if (ev === "kwc") return `E${Math.floor(no / 3) + 1} KWC Champion`;     // once an episode, so it carries only the episode
     return `${actTag(no)} ${TROPHY_KIND[ev] || ev} Champion`;
+  }
+  if (kind === "pro") {      // a pro in the Pro League that act
+    const v = (prog.pro || {})[key], no = actNoOf(key, v); if (!v || no == null || v.tier !== "t1") return "";
+    return `${actTag(no)} T1 Pro`;
   }
   return "";
 }
@@ -164,9 +176,12 @@ function titleChoices(cat, g) {
   const out = (cat.achievements || []).filter((a) => a.title && (g.achievements || {})[a.id]).map((a) => [a.id, a.title]);
   const recent = (o) => Object.keys(o || {}).sort().reverse();
   for (const k of recent(g.champ)) for (const ev of Object.keys(g.champ[k].won || {})) { const id = `champ:${k}:${ev}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
+  for (const k of recent(g.pro)) { const id = `pro:${k}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
   for (const k of recent(g.acts)) { const id = `act:${k}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
   return out;
 }
+// pro-play titles wear the pro mark beside them
+const proTitle = (id) => /^pro:|^champ:[^:]+:(kwc|pro_league)$|^(turn_pro|kwc_champ|pro_league_champ)$/.test(String(id || ""));
 const titleOf = (cat, prog) => (prog && prog.title ? titleText(cat, prog, prog.title) : "");
 const levelBar = (label, lv, cls) => `<div class="lvl ${cls || ""}"><div class="row spread"><span>${label}</span><span class="num"><b>Level ${lv.level}</b> <span class="muted">${lv.level >= 100 ? "max" : lv.into + " / " + lv.need + " XP"}</span></span></div><div class="bar"><i style="width:${lv.level >= 100 ? 100 : (100 * lv.into / lv.need).toFixed(1)}%"></i></div></div>`;
 function progressPanels(p, cat, mine) {
@@ -609,7 +624,7 @@ function maybeTrophy(m, e) {
   const champ = e.place === "Champion";
   $("#modalbox").innerHTML = `<div class="promo trophy-reveal"><div class="shine"></div><div class="promo-em">${trophyArt(e.kind, e.place, 170)}</div>
     <div class="promo-word">${champ ? "Champion" : "Trophy earned"}</div><div class="promo-league">${esc(e.name)}</div>
-    <p class="muted">${champ ? "You won it. The trophy is on your shelf, and the champion title for this act is yours to wear." : `You finished ${esc(e.place)}. It is on your trophy shelf.`}</p>
+    <p class="muted">${champ ? (e.kind === "kwc" ? "You are the Kuro World Cup champion. The trophy is on your shelf." : "You won it. The trophy is on your shelf.") : `You finished ${esc(e.place)}. It is on your trophy shelf.`}</p>
     <div class="row" style="justify-content:center;gap:10px"><button class="btn red" id="trook">Nice</button><button class="btn" id="troshelf">See my shelf</button></div></div>`;
   $("#modal").classList.add("show");
   $("#trook").onclick = () => $("#modal").classList.remove("show");
@@ -627,6 +642,20 @@ function trophyShelf(p) {
     ${last ? `<h3 class="mt">Latest</h3>${last}` : ""}</div>`;
 }
 // The act that just ended, once, the first time the app opens in the new act.
+// Once per act, the first time you open the app as a pro: a moment for making the Pro League.
+function maybeTurnedPro() {
+  const st = S.state; if (!st || !st.player || !st.player.pro || $("#modal").classList.contains("show")) return;
+  const key = "kl_pro_" + ((st.season && st.season.key) || "");
+  if (localStorage.getItem(key)) return;
+  localStorage.setItem(key, "1");
+  $("#modalbox").innerHTML = `<div class="promo trophy-reveal"><div class="shine"></div><div class="promo-em">${PRO_MARK.replace('width="15" height="15"', 'width="150" height="150"')}</div>
+    <div class="promo-word">You are a pro</div><div class="promo-league">Pro League, tier 1</div>
+    <p class="muted">Your bracket opens every Saturday at 20:00. Stay out of the bottom 4 this act to keep your spot, and be a pro in an episode's last act to play the Kuro World Cup.</p>
+    <div class="row" style="justify-content:center;gap:10px"><button class="btn red" id="prook">Let's go</button><button class="btn" id="proevents">Tournaments</button></div></div>`;
+  $("#modal").classList.add("show");
+  $("#prook").onclick = () => $("#modal").classList.remove("show");
+  $("#proevents").onclick = () => { $("#modal").classList.remove("show"); go("events"); };
+}
 function showRecap(r) {
   S.recapShown = true;
   if ($("#modal").classList.contains("show")) return;
@@ -679,7 +708,7 @@ async function pageProfile(id, page) {
       ${p.h2h_wins + p.h2h_losses ? `<h3 class="mt">You against them: ${p.h2h_wins}–${p.h2h_losses}</h3>${p.h2h.slice(0, 6).map((m) => `<div class="row spread small"><span class="link" onclick="go('match/${m.id}')">${m.outcome === "win" ? '<b class="win">WIN</b>' : m.outcome === "loss" ? '<b class="loss">LOSS</b>' : esc(m.outcome)} on ${esc(m.map_name)}</span><span class="dim">${ago(m.ts)}</span></div>`).join("")}` : ""}
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${face(p, 96)}${emblem(p.league, p.tier, 96)}
-      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}${p.rivalry && p.rivalry.rival ? ' <span class="badge rival">rival</span>' : ""}</h1>${wears ? `<div class="ptitle">${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
+      <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}${p.rivalry && p.rivalry.rival ? ' <span class="badge rival">rival</span>' : ""}</h1>${wears ? `<div class="ptitle">${proTitle(p.progress.title) ? PRO_MARK + " " : ""}${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
       <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}</div></div>
     <div class="tiles mb">${p.progress ? `<div class="tile"><div class="v num">${p.progress.account.level}</div><div class="k">account level</div></div>` : ""}<div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
@@ -757,19 +786,38 @@ function bracketHtml(e) {
     return `<div class="m">${line(m.a, m.wins[0])}${line(m.b, m.wins[1])}</div>`; }).join("")}</div>`).join("")}</div>`;
 }
 async function pageEvents() {
-  const d = await api("events"); const a = d.active;
-
+  const d = await api("events"); const a = d.active, c = d.circuit || {};
   const act = a ? `<div class="panel red mb"><h2>${esc(a.name)}</h2>${a.waiting ? `<p>${esc(a.round)}: you play <b>${esc(a.opponent)}</b> ${raceChip(a.opp_race)}${a.bo > 1 ? `, best of ${a.bo}, series ${a.score[0]}–${a.score[1]}` : ""}.</p><div class="row"><button class="btn red" id="playevent">Play this match</button><button class="btn" onclick="go('event/${a.id}')">Bracket</button><button class="btn ghost" id="leave">Withdraw</button></div>` : `<p class="muted">Waiting for the bracket.</p>`}</div>` : "";
-  const card = (kind, title, text, ok, why) => `<div class="panel"><h2>${title}</h2><p class="muted" style="min-height:66px">${text}</p><button class="btn ${ok ? "red" : ""}" data-kind="${kind}" ${ok && !a ? "" : "disabled"}>${ok ? (a ? "Finish your current tournament first" : "Enter") : why}</button></div>`;
-  const pro = d.pro.length ? `<table><thead><tr><th>#</th><th>Player</th><th class="r">Points</th><th class="r">Cups</th><th class="r">Titles</th></tr></thead><tbody>${d.pro.map((r, i) => `<tr class="click ${r.pid === 0 ? "me" : ""}" onclick="go('profile/${r.pid}')"><td class="num">${i + 1}</td><td>${r.race ? raceChip(r.race) : ""} ${esc(r.name)}</td><td class="r num"><b>${r.points}</b></td><td class="r num">${r.events}</td><td class="r num">${r.titles}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">The pro circuit starts once 16 players have reached Grandmaster. A Pro Cup is then played every Saturday${d.shared ? " at 20:00 UTC, the same one for everybody on the shared ladder" : ""}, and the standings show up here.</div>`;
+  const sat = c.next_week ? new Date(c.next_week * 1000).toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" }) : null;
+  // where you stand on the pro path
+  let path;
+  if (!c.started) path = `<p class="muted" style="margin:0">The pro circuit starts once ${c.need} players are ranked. The 16 best bots become the first pros.</p>`;
+  else if (c.tier === "t1") path = `<p style="margin:0">${PRO_MARK} <b>You are a pro this act.</b> Your Pro League bracket opens every Saturday at 20:00 and waits for you until the next one. Finish in the bottom ${c.movers} at the act's end and you drop to Challengers.</p>`;
+  else if (c.tier === "t2") path = `<p style="margin:0"><b>Challengers is open to you.</b> Enter one Open a week. The top ${c.movers} in the Challengers standings when the act ends move up to the Pro League.</p>`;
+  else path = `<p style="margin:0">Challengers opens once your best MMR this act reaches <b>Diamond (${c.diamond})</b>. Your best this act: <b class="num">${c.peak || "not ranked yet"}</b>.</p>`;
+  const openOk = c.can_open && !a;
+  const openWhy = !c.started ? "Not started yet" : c.tier === "t1" ? "You play the Pro League" : c.tier !== "t2" ? `Reach Diamond (${c.diamond}) this act` : c.open_done ? "Played this week" : a ? "Finish your current tournament first" : "Enter";
+  const card = (kind, title, text, ok, label) => `<div class="panel"><h2>${title}</h2><p class="muted" style="min-height:66px">${text}</p><button class="btn ${ok ? "red" : ""}" data-kind="${kind}" ${ok ? "" : "disabled"}>${label}</button></div>`;
+  const table = (rows, mark, empty) => rows.length ? `<table><thead><tr><th>#</th><th>Player</th><th class="r">Points</th><th class="r">Events</th><th class="r">Wins</th></tr></thead><tbody>${rows.map((r, i) => `<tr class="click ${r.me ? "me" : ""} ${mark(i, rows.length)}" onclick="go('profile/${r.pid}')"><td class="num">${i + 1}</td><td>${raceChip(r.race)} ${pname(r)}</td><td class="r num"><b>${r.points}</b></td><td class="r num">${r.events}</td><td class="r num">${r.titles}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">${empty}</div>`;
+  const league = table(c.league || [], (i, n) => (i >= n - c.movers ? "dropzone" : ""), "The Pro League starts with the circuit.");
+  const chl = table(c.challengers || [], (i) => (i < c.movers ? "upzone" : ""), "No Challengers points yet this act. Challengers Week runs every Saturday at 20:00.");
+  const k = c.kwc || {};
+  const kwc = `<div class="panel mb kwc"><div class="row gap6">${trophyArt("kwc", "Champion", 44)}<div><h2 style="margin:0">Kuro World Cup E${k.episode || 1}</h2><p class="muted" style="margin:4px 0 0">${
+    k.played ? "This episode's World Cup has been played. The results are in the list below."
+      : k.final_act ? `The 16 pros play it in the last ${7} days of this act, seeded by their Pro League points this episode. It opens ${new Date(k.at * 1000).toLocaleDateString([], { month: "long", day: "numeric" })}.`
+      : "Once an episode, in its last act, the 16 pros play for the biggest title there is. Be a pro by then to play in it."}</p></div></div></div>`;
+  const log = (c.log || []).length ? c.log.slice(0, 3).map((l) => `<p class="small" style="margin:0 0 6px"><b>${esc(l.key)}</b>: up ${l.up.map((x) => esc(x.name)).join(", ") || "nobody"}; down ${l.down.map((x) => esc(x.name)).join(", ") || "nobody"}.</p>`).join("") : "";
   const list = d.list.length ? `<table><thead><tr><th>Tournament</th><th>Winner</th><th>You</th><th class="r">When</th></tr></thead><tbody>${d.list.map((e) => `<tr class="click" onclick="go('event/${e.id}')"><td>${esc(e.name)}</td><td>${e.champion ? esc(e.champion) : '<span class="muted">in progress</span>'}</td><td>${e.player ? esc(e.player_place || "still in") : '<span class="dim">–</span>'}</td><td class="r dim small">${ago(e.finished || e.created)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No tournaments played yet.</div>`;
-  $("#page").innerHTML = `<h1>Tournaments</h1><p class="sub">Your own series are real games. Everyone else's are played out by the ladder. Tournament games never change MMR.${d.shared ? " On the shared ladder, a Cup or Major is your own bracket drawn from the shared bots; your trophies show on your profile for everyone, and the pro standings are the same for all players." : ""}</p>${act}
-    <div class="grid g3 mb" id="cards">${card("cup", "Kuro Cup", "8 players around your MMR. Single elimination, three rounds, best of 1. Like the in-game tournaments.", true)}
-      ${card("major", "Kuro Major", "16 players. Best of 1 until the semifinals, then best of 3.", true)}
-      ${card("pro", "Pro Cup", "The top Grandmasters. Best of 3, final best of 5. Earns pro circuit points.", d.can_pro, `Grandmasters only (top 50, ${d.gm_cut} MMR right now)`)}</div>
-    <div class="grid g2e"><div class="panel"><h2>Pro circuit standings</h2>${pro}</div><div class="panel"><h2>Past and running tournaments</h2>${list}</div></div>`;
-  $("#cards").onclick = async (ev) => { const k = ev.target.dataset.kind; if (!k || ev.target.disabled) return;
-    try { const r = await api("event_start", { kind: k }); S.state = null; await refreshState(); go("event/" + r.event.id); } catch (e) { toast(e.message); } };
+  $("#page").innerHTML = `<h1>Tournaments</h1><p class="sub">Your own series are real games. Everyone else's are played out by the ladder. Tournament games never change MMR.</p>${act}
+    <div class="panel mb violet-edge"><h2>Your pro path</h2>${path}<p class="small muted" style="margin:8px 0 0">Challengers (tier 2) → Pro League (tier 1) → Kuro World Cup.${sat ? ` Next circuit week: ${esc(sat)}.` : ""}</p></div>
+    <div class="grid g2e mb" id="cards">${card("cup", "Kuro Cup", "Casual. 8 players around your MMR, single elimination, best of 1. Play as many as you like for small trophies.", !a, a ? "Finish your current tournament first" : "Enter")}
+      ${card("challengers", "Challengers Open", "Tier 2. 16 players around your level, best of 1, then best of 3. Earns Challengers points. One a week.", openOk, openWhy)}</div>
+    ${kwc}
+    <div class="grid g2e mb"><div class="panel"><h2>Pro League standings</h2>${league}<p class="small muted" style="margin:8px 0 0">The bottom ${c.movers || 4} drop to Challengers when the act ends.</p></div>
+      <div class="panel"><h2>Challengers standings</h2>${chl}<p class="small muted" style="margin:8px 0 0">The top ${c.movers || 4} move up to the Pro League when the act ends.</p>${log ? `<h3 class="mt8">Last moves</h3>${log}` : ""}</div></div>
+    <div class="panel"><h2>Past and running tournaments</h2>${list}</div>`;
+  $("#cards").onclick = async (ev) => { const kd = ev.target.dataset.kind; if (!kd || ev.target.disabled) return;
+    try { const r = await api("event_start", { kind: kd }); S.state = null; await refreshState(); go("event/" + r.event.id); } catch (e) { toast(e.message); } };
   if ($("#playevent")) $("#playevent").onclick = () => queue("event", {});
   if ($("#leave")) $("#leave").onclick = async () => { if (confirm("Withdraw from this tournament? Your current series counts as a loss.")) { await api("event_leave", {}); S.state = null; await refreshState(); pageEvents(); } };
 }
