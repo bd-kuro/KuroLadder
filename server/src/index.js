@@ -68,14 +68,16 @@ const isRanked = (b) => b.s_wins + b.s_losses >= PLACEMENTS;
 const PLACEMENT_MIN = 300, PLACEMENT_MAX = 500, MIN_NEAR = 50, MIN_FAR = 25, START_MMR = 2600;
 // ---- leagues are fixed MMR lines (1.7.1): Korea's league lines (Blizzard's 1v1 MMR ranges, 2022
 // season 3). Cross a line and the league changes straight away. The ladder is fresh for everyone, so
-// the first to climb get there first. Grandmaster is not a line: it is always the top 50 of the
-// ladder (everyone ranked while fewer than 50 are), even if some of them are below Masters yet.
+// the first to climb get there first. Grandmaster is not a line: it is the top 50 of the ladder,
+// and only players at or above the Masters line count, so it can hold fewer than 50 early on.
 // Same rule in the app: core.lines_from.
 const DEFAULT_LINES = [1323, 2080, 2600, 2960, 3400, 4680, 5437];   // Bronze floor, Silver, Gold, Platinum, Diamond, Masters, Masters 1 top
 const GM_SIZE = 50, LINES_MIN_PLAYERS = 20;
 function linesFrom(mmrsDesc) {
   const n = mmrsDesc.length;
-  const gmN = Math.min(GM_SIZE, n);
+  // Grandmaster: the top 50, and only players who have reached the Masters line (so early in an act it can hold fewer than 50)
+  let gmN = 0;
+  while (gmN < GM_SIZE && gmN < n && mmrsDesc[gmN] >= DEFAULT_LINES[5]) gmN++;
   return { lines: DEFAULT_LINES.slice(), gm_n: gmN, gm_cut: gmN ? Math.round(mmrsDesc[gmN - 1] * 10) / 10 : null, n };
 }
 let LINES = DEFAULT_LINES.slice(), GM_N = 0, GM_CUT = null, LINES_N = 0;
