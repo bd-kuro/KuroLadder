@@ -7,7 +7,7 @@ const S = { state: null, route: "", race: null, mode: "ranked", ladder: { league
 const LEAGUES = ["grandmaster", "masters", "diamond", "platinum", "gold", "silver", "bronze"];
 const LNAME = { grandmaster: "Grandmaster", masters: "Masters", diamond: "Diamond", platinum: "Platinum", gold: "Gold", silver: "Silver", bronze: "Bronze", unranked: "Unranked" };
 const LCOLOR = { bronze: "#c07f52", silver: "#b3bdca", gold: "#e6b84a", platinum: "#68d5cd", diamond: "#6ea8ff", masters: "#c98bff", grandmaster: "#ff4264", unranked: "#6c637b" };
-const RNAME = { NA: "Americas", EU: "Europe", KR: "Korea" };
+const RNAME = { NA: "Americas", EU: "Europe", KR: "Korea", CN: "China" };
 const regionTag = (r) => (r ? `<span class="rtag r-${esc(r)}" title="${esc(RNAME[r] || r)}">${esc(r)}</span>` : "");
 // league lines are fixed MMR numbers; they come with the app state so the graph can draw them
 const LNAMES = ["Silver", "Gold", "Platinum", "Diamond", "Masters"];
@@ -456,7 +456,7 @@ async function pageLadder() {
   const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players who have reached the Masters line, so it opens when the first player gets to Masters and can hold fewer than 50 early in an act.</div>` : "";
   $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are set MMR lines, the same for everyone. Grandmaster is the top 50 players who have reached Masters, so early in an act it can hold fewer than 50. One ladder for every region. Standings refresh every 5 minutes.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
-    <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
+    <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"], ["CN", "CN"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
     <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">This act</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
     <div class="pager"><button class="btn" id="prev" ${d.page <= 0 ? "disabled" : ""}>Previous</button><span class="muted num">Page ${d.page + 1} of ${pages}</span><button class="btn" id="next" ${d.page >= pages - 1 ? "disabled" : ""}>Next</button></div>`;
   $("#tabs").onclick = (e) => { const b = e.target.closest("button"); if (b) { L.league = b.dataset.l; L.page = 0; pageLadder(); } };

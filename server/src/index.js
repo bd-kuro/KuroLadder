@@ -32,8 +32,8 @@ const STYLE_EDGE = {
 };
 // One ladder for everyone; each player says which server they'd normally play on. Bots play on the
 // server their hours fit: the Americas, Europe, or Korea and the rest of Asia and Oceania.
-const REGIONS = ["NA", "EU", "KR"];
-const BOT_REGION = "CASE WHEN tz <= -3 THEN 'NA' WHEN tz <= 4 THEN 'EU' ELSE 'KR' END";
+const REGIONS = ["NA", "EU", "KR", "CN"];
+const BOT_REGION = "CASE WHEN tz <= -3 THEN 'NA' WHEN tz <= 4 THEN 'EU' WHEN tz <= 8 THEN 'CN' ELSE 'KR' END";
 const cleanRegion = (r) => (REGIONS.includes(String(r || "").toUpperCase()) ? String(r).toUpperCase() : null);
 
 const SIM_FIELDS = "id,name,race,style,gg,tilt,skill,mmr,peak,season_peak,wins,losses,s_wins,s_losses,streak,form," +
@@ -138,6 +138,7 @@ function humanDelta(p, oppMmr, won, seasonNo, bot = false) {
 // The first day of a season everyone wants their rank back: people play far more than usual.
 // The first hours are the busiest of all (everyone piles in at once).
 const DAY_ONE_BOOST = 3, OPENING_HOURS = 3, OPENING_BOOST = 6;
+const PLACEMENT_RUSH = 6;
 const BUSY = 1.6;               // everyone sits down to play this much more often than their habits say (a fuller ladder at any hour)
 // ---- a bot's hidden skill rating: how well it plays right now. MMR is only the visible number and
 // never feeds back into this. Same rules in the app: core.strength.
@@ -668,14 +669,15 @@ async function tick(env, now, maxSteps = 10) {
         await flush();
         await runProCup(env, t, key, wk);
       }
-      const slim = JSON.parse((await first(env, "SELECT json_group_array(json_array(id,activity,tz,night)) AS j FROM bots WHERE state=0")).j);
+      const slim = JSON.parse((await first(env, "SELECT json_group_array(json_array(id,activity,tz,night,s_wins+s_losses)) AS j FROM bots WHERE state=0")).j);
       const alive = new Set();
       const rush = t - seasonStart < OPENING_HOURS * 3600 ? OPENING_BOOST : t - seasonStart < 86400 ? DAY_ONE_BOOST : 1;
-      for (const [id, activity, tz, night] of slim) {
+      for (const [id, activity, tz, night, played] of slim) {
         alive.add(id);
         if (sessions[id] !== undefined) continue;
         const mean = 2.0 + activity * 0.6;
-        if (Math.random() < (BUSY * rush * activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
+        // someone still in placements wants their league: they play far more until they have it
+        if (Math.random() < (BUSY * Math.max(rush, played < PLACEMENTS ? PLACEMENT_RUSH : 1) * activity * hourWeight(tz, night, t)) / SLOTS_PER_DAY / mean) {
           const n = 1 + Math.floor(-Math.log(1 - Math.random()) * mean);
           const start = t + uniform(0, SLOT);
           sessions[id] = start + n * uniform(780, 1080);
