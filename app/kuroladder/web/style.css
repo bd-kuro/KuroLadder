@@ -242,6 +242,7 @@ tr.me td { background: #8a5cf614; }
 .rtag.r-NA { border-color: #3d5d8f; color: var(--diamond); }
 .rtag.r-EU { border-color: #4c3f78; color: var(--violet2); }
 .rtag.r-KR { border-color: var(--blood); color: var(--red2); }
+.rtag.r-CN { border-color: #7a5a1e; color: #e0a44a; }
 
 /* ---- progress: pictures, trophies, levels, achievements */
 .pfp { border: 1px solid var(--line2); background: var(--night); object-fit: cover; flex: none; display: block; image-rendering: auto; }

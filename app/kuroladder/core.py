@@ -74,14 +74,14 @@ def sr_offset() -> float:
     return _L["offset"]
 
 
-REGIONS = ["NA", "EU", "KR"]
-REGION_NAMES = {"NA": "Americas", "EU": "Europe", "KR": "Korea"}
+REGIONS = ["NA", "EU", "KR", "CN"]
+REGION_NAMES = {"NA": "Americas", "EU": "Europe", "KR": "Korea", "CN": "China"}
 
 
 def region_of_tz(tz) -> str:
     """Which server a bot plays on, from the hours it keeps."""
     tz = int(tz or 0)
-    return "NA" if tz <= -3 else "EU" if tz <= 4 else "KR"
+    return "NA" if tz <= -3 else "EU" if tz <= 4 else "CN" if tz <= 8 else "KR"
 
 
 LEAGUE_ORDER = ["bronze", "silver", "gold", "platinum", "diamond", "masters", "grandmaster"]
