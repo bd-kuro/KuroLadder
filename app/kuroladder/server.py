@@ -247,6 +247,15 @@ class Handler(BaseHTTPRequestHandler):
             return out
         if name == "dota_matches":
             return dict(matches=dota().matches(int(q.get("limit", 50))))
+        if name == "dota_ladder":
+            return dota().ladder_view(int(q.get("page", 0) or 0), medal=q.get("medal") or None, q=q.get("q") or None)
+        if name == "dota_bot":
+            out = dota().bot_view(int(q.get("id", 0)))
+            if not out:
+                raise ValueError("Player not found.")
+            return out
+        if name == "dota_stats":
+            return dota().stats_view()
         if name == "meta":
             return dict(regions=REGION_NAMES, leagues=LEAGUE_NAMES, maps=[dict(key=m, name=MAP_NAMES[m]) for m in MAPS], styles=STYLE_NAMES,
                         version=VERSION)

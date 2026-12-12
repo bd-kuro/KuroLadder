@@ -16,13 +16,13 @@ import time
 
 from ..core import data_dir
 from ..roster import make_name
-from . import SCRIPT_VERSION, setup, watch
+from . import SCRIPT_VERSION, setup, sim as dsim, watch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEROES = json.load(open(os.path.join(HERE, "heroes.json"), encoding="utf-8"))
 GSI_PORT = 47816
 PLACEMENTS = 5
-ROSTER_SIZE = 400
+ROSTER_SIZE = 1000
 
 # Dota's medals. The first seven have 5 stars each; Immortal has none.
 MEDALS = [("herald", "Herald", 0), ("guardian", "Guardian", 770), ("crusader", "Crusader", 1540), ("archon", "Archon", 2310),
@@ -75,7 +75,8 @@ def expected(a, b):
 
 
 def lobby_difficulty(mmr):
-    """Valve's bot difficulty to pick in the lobby for these opponents. Never Unfair (it gives bots bonus gold and XP)."""
+    """Valve's bot difficulty to pick in the lobby for opponents who play at this level (their hidden skill).
+    Never Unfair (it gives bots bonus gold and XP)."""
     # First real game (11 Dec): on Easy, enemy cores had 2-16 last hits at 10 minutes, far below real Heralds.
     # Hard cores had 21-36 (Herald to low Archon). So Easy only for the very bottom, Hard from Crusader up.
     return "Easy" if mmr < 300 else "Medium" if mmr < 1540 else "Hard"
@@ -96,14 +97,33 @@ class DotaLadder:
                 lineup TEXT, result TEXT, reason TEXT);
         """)
         self.db.commit()
-        if not self.db.execute("SELECT COUNT(*) FROM bots").fetchone()[0]:
-            self._make_roster()
+        if "sim" not in [r[1] for r in self.db.execute("PRAGMA table_info(bots)")]:
+            self.db.execute("ALTER TABLE bots ADD COLUMN sim TEXT")
+        self._make_roster()
+        self.sim = dsim.Sim(self.db)
         self.current = None
         self.gsi = None
         self.dota_root = None
         self._poller = None
         self.reader_status = "checking"
         threading.Thread(target=self._check_reader, daemon=True).start()
+        self._ticker = threading.Thread(target=self._tick_loop, daemon=True)
+        self._ticker.start()
+
+    def _tick_loop(self):
+        """The ladder goes on by itself: catch up on the time the app was closed, then a step every half minute."""
+        while True:
+            try:
+                self.tick()
+            except Exception:
+                pass
+            time.sleep(30)
+
+    def tick(self, now=None):
+        with self.lock:
+            c = self.current
+            hold = [b["id"] for b in c["team"] + c["enemy"]] if c and c["phase"] in ("found", "launching", "playing") else []
+            return self.sim.advance(now, hold=hold)
 
     def _check_reader(self):
         try:
@@ -125,15 +145,29 @@ class DotaLadder:
         return self.kv("player", None)
 
     def _make_roster(self):
-        rng = random.Random(570)
-        used = set()
+        """The bot players. Made once; an older save (400 bots with a fixed MMR) is carried into the new ladder:
+        what used to be a bot's MMR becomes its ceiling, and everyone starts again unranked at the same MMR."""
+        have = self.db.execute("SELECT id, name, mmr, sim FROM bots ORDER BY id").fetchall()
+        used = {r["name"] for r in have}
+        rng = random.Random(570 + len(have))
+        for r in have:
+            if not r["sim"]:
+                self.db.execute("UPDATE bots SET mmr=?, wins=0, losses=0, sim=? WHERE id=?",
+                                (dsim.START_MMR, json.dumps(dsim.new_traits(random.Random(r["id"]), r["mmr"])), r["id"]))
         rows = []
-        for i in range(ROSTER_SIZE):
-            mmr = min(6400, max(150, rng.gauss(2600, 1150)))
+        for i in range(len(have), ROSTER_SIZE):
+            pot = min(6400, max(150, rng.gauss(2600, 1150)))
             role = 1 + i % 5
             name = make_name(rng, used, "gold")
-            rows.append((i + 1, name, round(mmr), role, json.dumps(self._pool(rng, role)), rng.choice(HABITS)))
-        self.db.executemany("INSERT INTO bots (id,name,mmr,role,pool,habit) VALUES (?,?,?,?,?,?)", rows)
+            rows.append((i + 1, name, dsim.START_MMR, role, json.dumps(self._pool(rng, role)), rng.choice(HABITS),
+                         json.dumps(dsim.new_traits(rng, pot))))
+        self.db.executemany("INSERT INTO bots (id,name,mmr,role,pool,habit,sim) VALUES (?,?,?,?,?,?,?)", rows)
+        if self.kv("sim_time") is None:
+            # the ladder opened when you first played here (or now)
+            first = self.db.execute("SELECT MIN(ts) FROM matches").fetchone()[0]
+            opened = float(first or time.time())
+            self.set_kv("ladder_start", opened)
+            self.set_kv("sim_time", opened)
         self.db.commit()
 
     @staticmethod
@@ -180,10 +214,11 @@ class DotaLadder:
 
     # ------------------------------------------------------------------ matchmaking
     def _bots_near(self, mmr, role, n, exclude, rng):
-        rows = self.db.execute("SELECT * FROM bots WHERE role=? ORDER BY ABS(mmr-?) LIMIT ?", (role, mmr, 12 + n)).fetchall()
-        rows = [r for r in rows if r["id"] not in exclude]
+        rows = [b for b in self.sim.bots.values() if b["role"] == role and b["id"] not in exclude and b["id"] not in self.sim.busy]
+        rows.sort(key=lambda b: abs(b["mmr"] - mmr))
+        rows = rows[:12 + n]
         rng.shuffle(rows)
-        rows.sort(key=lambda r: abs(r["mmr"] - mmr) // 150)
+        rows.sort(key=lambda b: abs(b["mmr"] - mmr) // 150)
         return rows[:n]
 
     def find_match(self):
@@ -203,20 +238,22 @@ class DotaLadder:
             def pick(role, side):
                 b = self._bots_near(mmr + rng.gauss(0, 120), role, 1, used, rng)[0]
                 used.add(b["id"])
-                pool = [h for h in json.loads(b["pool"]) if h not in heroes] or \
+                pool = [h for h in b["pool"] if h not in heroes] or \
                        [h for h, d in HEROES.items() if d["pos"][role - 1] >= 30 and not d["weak"] and h not in heroes and h not in setup.BLOCKED_HEROES]
                 hero = rng.choice(pool)
                 heroes.add(hero)
-                side.append(dict(id=b["id"], name=b["name"], mmr=b["mmr"], role=role, hero=hero, habit=b["habit"]))
+                side.append(dict(id=b["id"], name=b["name"], mmr=b["mmr"], ranked=self.sim.is_ranked(b), role=role, hero=hero,
+                                 habit=b["habit"], skill=round(self.sim.play_skill(b))))
             for role in sorted(ROLES):
                 if role != p.get("role", 2):
                     pick(role, team)
             for role in sorted(ROLES):
                 pick(role, enemy)
             avg_enemy = sum(b["mmr"] for b in enemy) / 5
+            enemy_skill = sum(b["skill"] for b in enemy) / 5
             self.current = dict(phase="found", lineup_id="KL-" + secrets.token_hex(4), ts=time.time(), team=team, enemy=enemy,
                                 my_role=p.get("role", 2), avg_team=(sum(b["mmr"] for b in team) + mmr) / 5, avg_enemy=avg_enemy,
-                                difficulty=lobby_difficulty(avg_enemy), placement=p.get("placements_left", 0) > 0)
+                                difficulty=lobby_difficulty(enemy_skill), placement=p.get("placements_left", 0) > 0)
             return self.current_view()
 
     def cancel(self):
@@ -256,8 +293,9 @@ class DotaLadder:
             setup.write_gsi_config(p, GSI_PORT, g.token)
             setup.write_lineup(p, c["lineup_id"], [b["name"] for b in c["team"]], [b["name"] for b in c["enemy"]],
                                [b["hero"] for b in c["team"]], [b["hero"] for b in c["enemy"]],
-                               skill=dict([(b["hero"], b["mmr"]) for b in c["team"] + c["enemy"]],
-                                          radiant=c["avg_team"], dire=c["avg_enemy"]))
+                               skill=dict([(b["hero"], b.get("skill", b["mmr"])) for b in c["team"] + c["enemy"]],
+                                          radiant=sum(b.get("skill", b["mmr"]) for b in c["team"]) / 4.0,
+                                          dire=sum(b.get("skill", b["mmr"]) for b in c["enemy"]) / 5.0))
             c["match"] = watch.Match(c["lineup_id"], "radiant", os.path.join(p["game"], "replays"), started_after=time.time() - 5,
                                      expected_heroes={"radiant": [b["hero"] for b in c["team"]], "dire": [b["hero"] for b in c["enemy"]]},
                                      gsi=g)
@@ -331,9 +369,12 @@ class DotaLadder:
             if not p.get("placements_left"):
                 p["peak"] = max(p.get("peak") or 0, p["mmr"])
             self.set_kv("player", p)
-            for b in c["team"] + c["enemy"]:
-                b_won = won if b in c["team"] else not won
-                self.db.execute("UPDATE bots SET wins=wins+?, losses=losses+? WHERE id=?", (int(b_won), int(not b_won), b["id"]))
+            # the bots in your game are rated on it too, like any other ladder game
+            live = self.sim.bots
+            self.sim.rate([live[b["id"]] for b in c["team"] if b["id"] in live], [live[b["id"]] for b in c["enemy"] if b["id"] in live],
+                          won, time.time(), extra_r=[before], heroes={b["id"]: b["hero"] for b in c["team"] + c["enemy"]},
+                          dur=r.get("duration_s"))
+            self.sim.save()
         outcome = "void" if won is None else ("win" if won else "loss")
         lineup = {k: c[k] for k in ("lineup_id", "team", "enemy", "my_role", "avg_team", "avg_enemy", "difficulty")}
         cur = self.db.execute("INSERT INTO matches (ts,status,outcome,mmr_before,mmr_after,delta,placement,duration,hero,role,lineup,result,reason) "
@@ -352,14 +393,16 @@ class DotaLadder:
             return dict(onboarded=False)
         ranked = not p.get("placements_left")
         key, name, stars = medal_of(p["mmr"])
-        return dict(onboarded=True, name=p["name"], ranked=ranked, mmr=round(p["mmr"]) if ranked else None,
+        rank = 1 + sum(1 for b in self.sim.standings() if b["mmr"] > p["mmr"]) if ranked else None
+        return dict(onboarded=True, rank=rank, ranked_players=len(self.sim.standings()) + (1 if ranked else 0), name=p["name"], ranked=ranked, mmr=round(p["mmr"]) if ranked else None,
                     medal=key if ranked else "uncalibrated", medal_name=medal_label(p["mmr"]) if ranked else "Uncalibrated",
                     stars=stars if ranked else 0, placements_left=p.get("placements_left", 0), placements_total=PLACEMENTS,
                     wins=p.get("wins", 0), losses=p.get("losses", 0), streak=p.get("streak", 0),
                     peak=round(p["peak"]) if p.get("peak") else None, role=p.get("role", 2), role_name=ROLES[p.get("role", 2)])
 
     def _side_view(self, side):
-        return [dict(id=b["id"], name=b["name"], medal=medal_label(b["mmr"]), medal_key=medal_of(b["mmr"])[0], role=b["role"],
+        return [dict(id=b["id"], name=b["name"], medal=medal_label(b["mmr"]) if b.get("ranked", True) else "Uncalibrated",
+                     medal_key=medal_of(b["mmr"])[0] if b.get("ranked", True) else "uncalibrated", role=b["role"],
                      role_name=ROLES[b["role"]], hero=b["hero"], hero_name=hero_name(b["hero"]), habit=b["habit"]) for b in side]
 
     def current_view(self):
@@ -388,16 +431,16 @@ class DotaLadder:
         lineup, res = json.loads(r["lineup"]), json.loads(r["result"])
         names = {}
         for b in lineup["team"]:
-            names[("radiant", b["hero"])] = (b["name"], medal_label(b["mmr"]))
+            names[("radiant", b["hero"])] = (b["name"], medal_label(b["mmr"]) if b.get("ranked", True) else "Uncalibrated", b["id"])
         for b in lineup["enemy"]:
-            names[("dire", b["hero"])] = (b["name"], medal_label(b["mmr"]))
+            names[("dire", b["hero"])] = (b["name"], medal_label(b["mmr"]) if b.get("ranked", True) else "Uncalibrated", b["id"])
         p = self.player() or {}
         players = []
         for x in res.get("players") or []:
-            nm, md = names.get((x.get("team"), x.get("hero")), (None, None))
+            nm, md, bid = names.get((x.get("team"), x.get("hero")), (None, None, None))
             mine = x.get("hero") == r["hero"] and x.get("team") == "radiant"
             players.append(dict(x, hero_name=hero_name(x.get("hero")), player=(p.get("name") if mine else nm) or x.get("name") or "Bot",
-                                medal=md, me=mine))
+                                medal=md, me=mine, bot_id=None if mine else bid))
         return dict(id=r["id"], ts=r["ts"], status=r["status"], outcome=r["outcome"], delta=r["delta"], placement=bool(r["placement"]),
                     mmr_before=r["mmr_before"], mmr_after=r["mmr_after"], duration=r["duration"], hero=r["hero"], hero_name=hero_name(r["hero"]),
                     role_name=ROLES.get(r["role"], ""), reason=r["reason"], players=players, difficulty=lineup.get("difficulty"),
@@ -406,3 +449,98 @@ class DotaLadder:
     def view(self):
         return dict(profile=self.profile_view(), dota=self.dota_status(), current=self.current_view(), recent=self.matches(10),
                     roles=ROLES, start_options=[["new", "Brand new to Dota"], ["some", "Played a little"], ["experienced", "Played a lot"]])
+
+    # ------------------------------------------------------------------ the ladder pages
+    def _row(self, b, rank=None):
+        ranked = self.sim.is_ranked(b)
+        return dict(id=b["id"], name=b["name"], rank=rank, ranked=ranked, mmr=round(b["mmr"]) if ranked else None,
+                    medal=medal_label(b["mmr"]) if ranked else "Uncalibrated", medal_key=medal_of(b["mmr"])[0] if ranked else "uncalibrated",
+                    role=b["role"], role_name=ROLES[b["role"]], wins=b["wins"], losses=b["losses"], streak=b["streak"],
+                    in_game=b["id"] in self.sim.busy, online=b["id"] in self.sim.sessions)
+
+    def ladder_view(self, page=0, per=50, medal=None, q=None):
+        """Everyone who has finished placements, best first, with you slotted in. page -1 = the page you are on."""
+        with self.lock:
+            p = self.player()
+            rows = [self._row(b) for b in self.sim.standings()]
+            if p and not p.get("placements_left"):
+                key = medal_of(p["mmr"])[0]
+                me = dict(id=0, name=p["name"], ranked=True, mmr=round(p["mmr"]), medal=medal_label(p["mmr"]), medal_key=key,
+                          role=p.get("role", 2), role_name=ROLES[p.get("role", 2)], wins=p.get("wins", 0), losses=p.get("losses", 0),
+                          streak=p.get("streak", 0), me=True, in_game=False, online=True)
+                i = sum(1 for r in rows if r["mmr"] > me["mmr"])
+                rows.insert(i, me)
+            for i, r in enumerate(rows):
+                r["rank"] = i + 1
+            counts = {}
+            for r in rows:
+                counts[r["medal_key"]] = counts.get(r["medal_key"], 0) + 1
+            total_all = len(rows)
+            if medal:
+                rows = [r for r in rows if r["medal_key"] == medal]
+            if q:
+                rows = [r for r in rows if str(q).lower() in r["name"].lower()]
+            page = int(page)
+            if page < 0:
+                mine = next((i for i, r in enumerate(rows) if r.get("me")), 0)
+                page = mine // per
+            return dict(rows=rows[page * per:(page + 1) * per], total=len(rows), page=page, per=per, ranked=total_all,
+                        uncalibrated=sum(1 for b in self.sim.bots.values() if not self.sim.is_ranked(b)),
+                        medals=[dict(key=k, name=n, floor=lo, count=counts.get(k, 0)) for k, n, lo in MEDALS],
+                        playing=len(self.sim.live) * 10, online=len(self.sim.sessions), opened=self.kv("ladder_start"))
+
+    def bot_view(self, bid):
+        with self.lock:
+            b = self.sim.bots.get(int(bid))
+            if not b:
+                return None
+            ranked = self.sim.is_ranked(b)
+            rank = 1 + sum(1 for x in self.sim.standings() if x["mmr"] > b["mmr"]) if ranked else None
+            out = self._row(b, rank)
+            vs = self.db.execute("SELECT id, ts, outcome, lineup FROM matches WHERE lineup LIKE ? ORDER BY id DESC LIMIT 20",
+                                 ('%"id": ' + str(b["id"]) + ',%',)).fetchall()
+            with_you = []
+            for m in vs:
+                lu = json.loads(m["lineup"])
+                side = "team" if any(x["id"] == b["id"] for x in lu["team"]) else "enemy" if any(x["id"] == b["id"] for x in lu["enemy"]) else None
+                if side:
+                    with_you.append(dict(id=m["id"], ts=m["ts"], outcome=m["outcome"], side=side))
+            out.update(habit=b["habit"], heroes=[dict(hero=h, hero_name=hero_name(h)) for h in b["pool"]],
+                       peak=round(b["peak"]) if ranked and b["peak"] else None, peak_medal=medal_label(b["peak"]) if ranked and b["peak"] else None,
+                       recent=[dict(ts=x[0], won=bool(x[1]), delta=x[2] if ranked else None, hero=x[3], hero_name=hero_name(x[3]), dur=x[4])
+                               for x in b["recent"]], with_you=with_you)
+            return out
+
+    def stats_view(self):
+        """Your own numbers, from the replays of the games you played here."""
+        rows = self.db.execute("SELECT id, ts, outcome, duration, hero, role, result, mmr_after, placement FROM matches "
+                               "WHERE outcome IN ('win','loss') ORDER BY id").fetchall()
+        heroes, roles, tot, curve = {}, {}, dict(games=0, wins=0, k=0, d=0, a=0, gpm=0, lh10=0, n=0, n10=0, dur=0), []
+        for r in rows:
+            res = json.loads(r["result"] or "{}")
+            me = next((x for x in res.get("players") or [] if x.get("team") == "radiant" and x.get("hero") == r["hero"]), None) or {}
+            won = r["outcome"] == "win"
+            tot["games"] += 1
+            tot["wins"] += won
+            tot["dur"] += r["duration"] or 0
+            if me:
+                tot["n"] += 1
+                for k in ("k", "d", "a", "gpm"):
+                    tot[k] += me.get(k) or 0
+                if me.get("lh10") is not None:
+                    tot["n10"] += 1
+                    tot["lh10"] += me["lh10"]
+            for key, table, label in ((r["hero"], heroes, hero_name(r["hero"])), (r["role"], roles, ROLES.get(r["role"], "?"))):
+                t = table.setdefault(key, dict(name=label, games=0, wins=0, k=0, d=0, a=0))
+                t["games"] += 1
+                t["wins"] += won
+                for k in ("k", "d", "a"):
+                    t[k] += me.get(k) or 0
+            if not r["placement"]:
+                curve.append([r["ts"], round(r["mmr_after"])])
+        n, n10, g = max(1, tot["n"]), max(1, tot["n10"]), max(1, tot["games"])
+        return dict(games=tot["games"], wins=tot["wins"], losses=tot["games"] - tot["wins"],
+                    avg=dict(k=round(tot["k"] / n, 1), d=round(tot["d"] / n, 1), a=round(tot["a"] / n, 1), gpm=round(tot["gpm"] / n),
+                             lh10=round(tot["lh10"] / n10, 1) if tot["n10"] else None, dur=round(tot["dur"] / g)),
+                    heroes=sorted(heroes.values(), key=lambda t: -t["games"]), roles=sorted(roles.values(), key=lambda t: -t["games"]),
+                    curve=curve, profile=self.profile_view())

@@ -40,6 +40,9 @@ a { color: inherit; text-decoration: none; }
 .brand .slash { position: absolute; left: 0; top: 18px; width: 6px; height: 64px; background: var(--red); }
 nav { display: flex; flex-direction: column; padding: 8px 0; position: relative; }
 nav a { padding: 11px 22px 11px 26px; font-weight: 700; color: var(--mute); border-left: 4px solid transparent; cursor: pointer; }
+nav .navh { padding: 14px 22px 4px 26px; font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); opacity: .7; }
+nav .navh:first-child { padding-top: 4px; }
+nav a { padding-top: 8px; padding-bottom: 8px; }
 nav a:hover { color: var(--text); background: #ffffff06; }
 nav a.on { color: var(--text); border-left-color: var(--red2); background: linear-gradient(90deg, #e0193e22, transparent 70%); }
 nav a .tag { float: right; font-size: 11px; background: var(--red); color: #fff; padding: 1px 7px; border-radius: 9px; font-weight: 700; }

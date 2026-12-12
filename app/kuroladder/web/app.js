@@ -59,11 +59,16 @@ const PRO_MARK = `<svg class="promark" width="15" height="15" viewBox="0 0 16 16
 const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</span>` : ""}${esc(r.name)}${r.pro ? " " + PRO_MARK : ""}`;
 
 /* ---------------------------------------------------------------- navigation */
-const NAV = [["play", "Play"], ["dota", "Dota 2"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"], ["inbox", "Inbox"], ["settings", "Settings"]];
+// one section per game, then the things that belong to the app as a whole
+const NAV = [["", "StarCraft II"], ["play", "Play"], ["ladder", "Ladder"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"],
+  ["", "Dota 2"], ["dota", "Play"], ["dladder", "Ladder"], ["dmatches", "Matches"], ["dstats", "Stats"], ["dprofile", "Profile"],
+  ["", "KuroLadder"], ["inbox", "Inbox"], ["settings", "Settings"]];
+const NAV_ALSO = { match: "matches", event: "events", dmatch: "dmatches", dbot: "dladder" };      // pages that light up another entry
 function drawRail() {
   const st = S.state; const base = S.route.split("/")[0];
   $("#nav").innerHTML = NAV.map(([k, label]) => {
-    const on = k.split("/")[0] === base && (k !== "profile/0" || S.route === "profile/0");
+    if (!k) return `<div class="navh">${label}</div>`;
+    const on = (k.split("/")[0] === base || NAV_ALSO[base] === k) && (k !== "profile/0" || S.route === "profile/0");
     const tag = k === "events" && st && st.event && st.event.waiting ? '<span class="tag">match</span>'
       : k === "inbox" && st && st.inbox_unread ? `<span class="tag">${st.inbox_unread}</span>` : "";
     return `<a class="${on ? "on" : ""}" href="#/${k}">${label}${tag}</a>`;
@@ -83,7 +88,7 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
     if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
     else maybeTurnedPro();
@@ -448,8 +453,8 @@ async function pageLadder() {
       <td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>
       <td class="r num ${r.streak > 0 ? "win" : r.streak < 0 ? "loss" : "muted"}">${r.streak > 0 ? "W" + r.streak : r.streak < 0 ? "L" + -r.streak : "–"}</td></tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
-  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players on the ladder, whatever their MMR, so it fills as soon as players finish placements this act.</div>` : "";
-  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are set MMR lines, the same for everyone. Grandmaster is always the top 50 players, whatever their MMR, so a Grandmaster under the Masters line shows as (GM) and their league. One ladder for every region. Standings refresh every 5 minutes.</p>
+  const note = L.league === "grandmaster" && !d.gm_open ? `<div class="empty">No Grandmasters yet. Grandmaster is the top 50 players who have reached the Masters line, so it opens when the first player gets to Masters and can hold fewer than 50 early in an act.</div>` : "";
+  $("#page").innerHTML = `<h1>Ladder</h1><p class="sub">${d.size} ranked, ${d.counts.unranked || 0} still in placements. ${d.online} online, ${d.in_game} in a game. Leagues are set MMR lines, the same for everyone. Grandmaster is the top 50 players who have reached Masters, so early in an act it can hold fewer than 50. One ladder for every region. Standings refresh every 5 minutes.</p>
     <div class="row spread wrap mb"><div class="tabs" id="tabs" style="margin:0">${tabs}</div>
     <div class="row gap6"><div class="seg" id="regs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["KR", "KR"]].map(([k, n]) => `<button class="${L.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="q" placeholder="Search a name or clan" value="${esc(L.q)}" style="width:210px"><button class="btn" id="findme">Find me</button></div></div>
     <div class="panel" style="padding:6px 8px">${note || (rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Race</th><th>League</th><th class="r">MMR</th><th class="r">This act</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${L.q ? "Nobody matches that search." : "Nobody here yet."}</div>`)}</div>
@@ -1132,7 +1137,7 @@ async function pageDotaMatch(id) {
   const word = m.outcome === "win" ? "VICTORY" : m.outcome === "loss" ? "DEFEAT" : "NO RESULT";
   const rating = m.outcome === "void" ? `<div class="muted">${esc(m.reason)}</div>` : m.placement ? `<div><div class="delta">Placement game</div><div class="muted">MMR stays hidden until placements are done</div></div>`
     : `<div><div class="delta num ${m.delta >= 0 ? "win" : "loss"}">${signed(m.delta)} MMR</div><div class="muted num">${Math.round(m.mmr_before)} to ${Math.round(m.mmr_after)}, ${esc(m.medal_after)}</div></div>`;
-  const row = (x) => `<tr class="${x.me ? "t" : ""}"><td class="nm"><b>${esc(x.player)}</b>${x.medal ? ` <span class="small muted">${esc(x.medal)}</span>` : ""}</td><td>${esc(x.hero_name)}</td>
+  const row = (x) => `<tr class="${x.me ? "t" : ""}"><td class="nm">${x.bot_id ? `<a href="#/dbot/${x.bot_id}"><b>${esc(x.player)}</b></a>` : `<b>${esc(x.player)}</b>`}${x.medal ? ` <span class="small muted">${esc(x.medal)}</span>` : ""}</td><td>${esc(x.hero_name)}</td>
     <td class="num">${x.k}/${x.d}/${x.a}</td><td class="num">${fmtNum(x.lh)}</td><td class="num">${x.lh10 == null ? "–" : x.lh10}</td><td class="num">${fmtNum(x.dn)}</td>
     <td class="num">${fmtNum(x.nw)}</td><td class="num">${fmtNum(x.gpm)}</td><td class="num">${fmtNum(x.xpm)}</td><td class="num">${fmtNum(x.hero_damage)}</td><td class="num">${fmtNum(x.wards)}</td></tr>`;
   const head = `<thead><tr><th>Player</th><th>Hero</th><th>K/D/A</th><th>Last hits</th><th>LH @10</th><th>Denies</th><th>Net worth</th><th>GPM</th><th>XPM</th><th>Hero dmg</th><th>Wards</th></tr></thead>`;
@@ -1142,4 +1147,73 @@ async function pageDotaMatch(id) {
     <div class="row mb"><button class="btn red" onclick="go('dota')">Next match</button></div>
     <div class="panel mb" style="overflow-x:auto"><h2>Radiant (your team)</h2><table class="score">${head}<tbody>${side("radiant")}</tbody></table></div>
     <div class="panel" style="overflow-x:auto"><h2>Dire</h2><table class="score">${head}<tbody>${side("dire")}</tbody></table></div>`;
+}
+
+/* ---------------------------------------------------------------- Dota 2: ladder, matches, stats, profile */
+const medalText = (r) => `<span style="color:${MEDAL_COLOR[r.medal_key] || "var(--mute)"};font-weight:700">${esc(r.medal)}</span>`;
+const streakTd = (n) => `<td class="r num ${n > 0 ? "win" : n < 0 ? "loss" : "muted"}">${n > 0 ? "W" + n : n < 0 ? "L" + -n : "–"}</td>`;
+const DL = { medal: "", q: "", page: 0 };
+async function dotaReady() {
+  const v = await api("dota");
+  if (!v.profile.onboarded) { $("#page").innerHTML = `<div class="panel"><h2>Set up your Dota 2 ladder first</h2><p class="muted">Pick a name and how much Dota you have played.</p><button class="btn red" onclick="go('dota')">Set up</button></div>`; return null; }
+  return v;
+}
+async function pageDotaLadder() {
+  const d = await api(`dota_ladder?medal=${encodeURIComponent(DL.medal)}&q=${encodeURIComponent(DL.q)}&page=${DL.page}`);
+  DL.page = d.page;
+  const tabs = [["", "Everyone", d.ranked]].concat(d.medals.slice().reverse().map((m) => [m.key, m.name, m.count]))
+    .map(([k, n, c]) => `<button class="${DL.medal === k ? "on" : ""}" data-l="${k}">${n}<small>${c}</small></button>`).join("");
+  const rows = d.rows.map((r) => `<tr class="click ${r.me ? "me" : ""}" onclick="go('${r.me ? "dprofile" : "dbot/" + r.id}')"><td class="num">${r.rank}</td>
+      <td><span class="on-dot ${r.in_game ? "game" : r.online ? "on" : ""}" title="${r.in_game ? "In a game" : r.online ? "Online" : "Offline"}"></span>${esc(r.name)}${r.me ? ' <span class="badge red">you</span>' : ""}</td>
+      <td class="small muted">${esc(r.role_name)}</td><td>${medalText(r)}</td><td class="r num"><b>${r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>${streakTd(r.streak)}</tr>`).join("");
+  const pages = Math.max(1, Math.ceil(d.total / d.per));
+  $("#page").innerHTML = `<h1>Dota 2 ladder</h1><p class="sub">${d.ranked} ranked, ${d.uncalibrated} still in placements. ${d.online} online, ${d.playing} in a game. This ladder opened ${ago(d.opened)}: everyone started unranked at the same MMR, and medals spread out as games are played. Bot games here are worked out from each bot's hidden skill; only your own games run in Dota.</p>
+    <div class="row spread wrap mb"><div class="tabs" id="dtabs" style="margin:0">${tabs}</div><div class="row gap6"><input type="text" id="dq" placeholder="Search a name" value="${esc(DL.q)}" style="width:190px"><button class="btn" id="dfindme">Find me</button></div></div>
+    <div class="panel" style="padding:6px 8px">${rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Role</th><th>Medal</th><th class="r">MMR</th><th class="r">Record</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${DL.q ? "Nobody matches that search." : "Nobody here yet."}</div>`}</div>
+    <div class="pager"><button class="btn" id="dprev" ${d.page <= 0 ? "disabled" : ""}>Previous</button><span class="muted num">Page ${d.page + 1} of ${pages}</span><button class="btn" id="dnext" ${d.page >= pages - 1 ? "disabled" : ""}>Next</button></div>`;
+  $("#dtabs").onclick = (e) => { const b = e.target.closest("button"); if (b) { DL.medal = b.dataset.l; DL.page = 0; pageDotaLadder(); } };
+  $("#dq").onchange = (e) => { DL.q = e.target.value.trim(); DL.page = 0; pageDotaLadder(); };
+  $("#dprev").onclick = () => { DL.page--; pageDotaLadder(); }; $("#dnext").onclick = () => { DL.page++; pageDotaLadder(); };
+  $("#dfindme").onclick = () => { DL.medal = ""; DL.q = ""; DL.page = -1; pageDotaLadder(); };
+}
+const dotaMatchRows = (list) => list.map((m) => `<tr class="click" onclick="go('dmatch/${m.id}')"><td class="${m.outcome}"><b>${m.outcome === "win" ? "Win" : m.outcome === "loss" ? "Loss" : "No result"}</b></td>
+    <td>${esc(m.hero_name || "?")}</td><td class="small muted">${esc(m.role_name)}</td><td class="r num ${m.delta >= 0 ? "win" : "loss"}">${m.outcome === "void" ? "" : m.placement ? "placement" : signed(m.delta)}</td>
+    <td class="r num">${m.outcome === "void" || m.placement ? "" : Math.round(m.mmr_after)}</td><td class="r small muted">${fmtDur(m.duration || 0)}</td><td class="r small muted">${ago(m.ts)}</td></tr>`).join("");
+async function pageDotaMatches() {
+  if (!(await dotaReady())) return;
+  const d = await api("dota_matches?limit=200");
+  $("#page").innerHTML = `<h1>Dota 2 matches</h1><p class="sub">Every Dota game you played through KuroLadder. Click one for its score screen.</p>
+    <div class="panel" style="padding:6px 8px">${d.matches.length ? `<table><thead><tr><th>Result</th><th>Hero</th><th>Role</th><th class="r">MMR change</th><th class="r">MMR</th><th class="r">Length</th><th class="r">When</th></tr></thead><tbody>${dotaMatchRows(d.matches)}</tbody></table>` : `<div class="empty">No Dota games yet.</div>`}</div>`;
+}
+const dotaSplit = (title, col, list) => `<div class="panel"><h2>${title}</h2>${list.length ? `<table><thead><tr><th>${col}</th><th class="r">Games</th><th class="r">Record</th><th class="r">Win rate</th><th class="r">Average K/D/A</th></tr></thead><tbody>${list.map((t) => `<tr><td><b>${esc(t.name)}</b></td><td class="r num">${t.games}</td><td class="r num">${t.wins}–${t.games - t.wins}</td><td class="r num">${pct(t.wins, t.games - t.wins)}</td>
+    <td class="r num">${(t.k / t.games).toFixed(1)} / ${(t.d / t.games).toFixed(1)} / ${(t.a / t.games).toFixed(1)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Play a game first.</div>`}</div>`;
+async function pageDotaStats() {
+  if (!(await dotaReady())) return;
+  const s = await api("dota_stats"); const a = s.avg;
+  const tile = (v, k) => `<div class="tile"><div class="v num">${v}</div><div class="k">${k}</div></div>`;
+  $("#page").innerHTML = `<h1>Dota 2 stats</h1><p class="sub">Your own numbers, read from the replays of the games you played here.</p>
+    <div class="tiles mb">${tile(s.games, "games")}${tile(pct(s.wins, s.losses), "win rate")}${tile(s.games ? `${a.k} / ${a.d} / ${a.a}` : "–", "average K/D/A")}${tile(s.games ? a.gpm : "–", "gold per minute")}${tile(a.lh10 == null ? "–" : a.lh10, "last hits at 10:00")}${tile(s.games ? fmtDur(a.dur) : "–", "average game")}</div>
+    <div class="grid g2">${dotaSplit("By hero", "Hero", s.heroes)}${dotaSplit("By role", "Role", s.roles)}</div>`;
+}
+async function pageDotaProfile() {
+  const v = await dotaReady(); if (!v) return;
+  const p = v.profile; const s = await api("dota_stats");
+  const tile = (x, k) => `<div class="tile"><div class="v num">${x}</div><div class="k">${k}</div></div>`;
+  const head = p.ranked ? `<div class="row gap6" style="align-items:baseline"><div style="font-size:30px;font-weight:800;color:${MEDAL_COLOR[p.medal]}">${esc(p.medal_name)}</div><div class="muted num">${p.mmr} MMR</div></div>`
+    : `<div style="font-size:26px;font-weight:800">Uncalibrated</div><div class="muted">${p.placements_total - p.placements_left} of ${p.placements_total} placement games played</div>`;
+  $("#page").innerHTML = `<div class="panel red cut mb"><div class="small muted">Dota 2 profile</div><h1 style="margin:2px 0 6px">${esc(p.name)}</h1>${head}
+      <div class="tiles mt">${tile(p.rank ? "#" + p.rank : "–", p.rank ? "of " + p.ranked_players + " ranked" : "rank")}${tile(`${p.wins}–${p.losses}`, "record")}${tile(pct(p.wins, p.losses), "win rate")}${tile(p.peak || "–", "peak MMR")}${tile(esc(p.role_name), "role")}</div></div>
+    <div class="grid g2">${dotaSplit("Your heroes", "Hero", s.heroes)}<div class="panel"><h2>Last games</h2>${v.recent.length ? `<table><tbody>${dotaMatchRows(v.recent)}</tbody></table>` : `<div class="empty">No Dota games yet.</div>`}</div></div>`;
+}
+async function pageDotaBot(id) {
+  const b = await api("dota_bot?id=" + (+id));
+  const tile = (x, k) => `<div class="tile"><div class="v num">${x}</div><div class="k">${k}</div></div>`;
+  const recent = b.recent.length ? `<table><thead><tr><th>Result</th><th>Hero</th><th class="r">MMR change</th><th class="r">Length</th><th class="r">When</th></tr></thead><tbody>${b.recent.map((g) => `<tr><td class="${g.won ? "win" : "loss"}"><b>${g.won ? "Win" : "Loss"}</b></td><td>${esc(g.hero_name)}</td>
+      <td class="r num ${g.delta >= 0 ? "win" : "loss"}">${g.delta == null ? "placement" : signed(g.delta)}</td><td class="r small muted">${g.dur ? fmtDur(g.dur) : ""}</td><td class="r small muted">${ago(g.ts)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No games yet.</div>`;
+  const you = b.with_you.length ? `<table><tbody>${b.with_you.map((m) => `<tr class="click" onclick="go('dmatch/${m.id}')"><td>${m.side === "team" ? "On your team" : "Against you"}</td><td class="${m.outcome}"><b>${m.outcome === "win" ? "You won" : m.outcome === "loss" ? "You lost" : "No result"}</b></td><td class="r small muted">${ago(m.ts)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">You haven't played with or against ${esc(b.name)} yet.</div>`;
+  $("#page").innerHTML = `<div class="panel red cut mb"><div class="small muted">Dota 2 · ${esc(b.role_name)} · ${b.in_game ? "in a game" : b.online ? "online" : "offline"}</div><h1 style="margin:2px 0 6px">${esc(b.name)}</h1>
+      <div class="row gap6" style="align-items:baseline"><div style="font-size:26px;font-weight:800;color:${MEDAL_COLOR[b.medal_key] || "var(--text)"}">${esc(b.medal)}</div>${b.mmr == null ? "" : `<div class="muted num">${b.mmr} MMR</div>`}</div>
+      <div class="tiles mt">${tile(b.rank ? "#" + b.rank : "–", "rank")}${tile(`${b.wins}–${b.losses}`, "record")}${tile(pct(b.wins, b.losses), "win rate")}${tile(b.peak || "–", "peak MMR")}</div>
+      <div class="small muted mt8">Plays ${b.heroes.map((h) => esc(h.hero_name)).join(", ")}. Known for: ${esc(b.habit)}.</div></div>
+    <div class="grid g2"><div class="panel"><h2>Last ladder games</h2>${recent}</div><div class="panel"><h2>Games with you</h2>${you}</div></div>`;
 }
