@@ -1152,26 +1152,27 @@ async function pageDotaMatch(id) {
 /* ---------------------------------------------------------------- Dota 2: ladder, matches, stats, profile */
 const medalText = (r) => `<span style="color:${MEDAL_COLOR[r.medal_key] || "var(--mute)"};font-weight:700">${esc(r.medal)}</span>`;
 const streakTd = (n) => `<td class="r num ${n > 0 ? "win" : n < 0 ? "loss" : "muted"}">${n > 0 ? "W" + n : n < 0 ? "L" + -n : "–"}</td>`;
-const DL = { medal: "", q: "", page: 0 };
+const DL = { medal: "", q: "", page: 0, region: "" };
 async function dotaReady() {
   const v = await api("dota");
   if (!v.profile.onboarded) { $("#page").innerHTML = `<div class="panel"><h2>Set up your Dota 2 ladder first</h2><p class="muted">Pick a name and how much Dota you have played.</p><button class="btn red" onclick="go('dota')">Set up</button></div>`; return null; }
   return v;
 }
 async function pageDotaLadder() {
-  const d = await api(`dota_ladder?medal=${encodeURIComponent(DL.medal)}&q=${encodeURIComponent(DL.q)}&page=${DL.page}`);
+  const d = await api(`dota_ladder?medal=${encodeURIComponent(DL.medal)}&q=${encodeURIComponent(DL.q)}&page=${DL.page}&region=${DL.region}`);
   DL.page = d.page;
-  const tabs = [["", "Everyone", d.ranked]].concat(d.medals.slice().reverse().map((m) => [m.key, m.name, m.count]))
+  const tabs = [["", "Everyone", d.ranked]].concat(d.medals.slice().reverse().map((m) => [m.key, m.name, m.count])).concat([["uncalibrated", "Placements", d.uncalibrated]])
     .map(([k, n, c]) => `<button class="${DL.medal === k ? "on" : ""}" data-l="${k}">${n}<small>${c}</small></button>`).join("");
-  const rows = d.rows.map((r) => `<tr class="click ${r.me ? "me" : ""}" onclick="go('${r.me ? "dprofile" : "dbot/" + r.id}')"><td class="num">${r.rank}</td>
+  const rows = d.rows.map((r) => `<tr class="click ${r.me ? "me" : ""}" onclick="go('${r.me ? "dprofile" : "dbot/" + r.id}')"><td class="num">${r.rank || "–"}</td>
       <td><span class="on-dot ${r.in_game ? "game" : r.online ? "on" : ""}" title="${r.in_game ? "In a game" : r.online ? "Online" : "Offline"}"></span>${esc(r.name)}${r.me ? ' <span class="badge red">you</span>' : ""}</td>
-      <td class="small muted">${esc(r.role_name)}</td><td>${medalText(r)}</td><td class="r num"><b>${r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>${streakTd(r.streak)}</tr>`).join("");
+      <td>${regionTag(r.region)}</td><td class="small muted">${esc(r.role_name)}</td><td>${r.ranked ? medalText(r) : `<span class="lg-unranked">Placements ${r.wins + r.losses}/5</span>`}</td><td class="r num"><b>${r.mmr == null ? "–" : r.mmr}</b></td><td class="r num">${r.wins}–${r.losses}</td><td class="r num muted">${pct(r.wins, r.losses)}</td>${streakTd(r.streak)}</tr>`).join("");
   const pages = Math.max(1, Math.ceil(d.total / d.per));
-  $("#page").innerHTML = `<h1>Dota 2 ladder</h1><p class="sub">${d.ranked} ranked, ${d.uncalibrated} still in placements. ${d.online} online, ${d.playing} in a game. This ladder opened ${ago(d.opened)}: everyone started unranked at the same MMR, and medals spread out as games are played. Bot games here are worked out from each bot's hidden skill; only your own games run in Dota.</p>
-    <div class="row spread wrap mb"><div class="tabs" id="dtabs" style="margin:0">${tabs}</div><div class="row gap6"><input type="text" id="dq" placeholder="Search a name" value="${esc(DL.q)}" style="width:190px"><button class="btn" id="dfindme">Find me</button></div></div>
-    <div class="panel" style="padding:6px 8px">${rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Role</th><th>Medal</th><th class="r">MMR</th><th class="r">Record</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${DL.q ? "Nobody matches that search." : "Nobody here yet."}</div>`}</div>
+  $("#page").innerHTML = `<h1>Dota 2 ladder</h1><p class="sub">${d.ranked} ranked, ${d.uncalibrated} still in placements. ${d.online} online, ${d.playing} in a game. This ladder opened ${ago(d.opened)}: everyone started unranked at the same MMR, and medals spread out as games are played. One ladder for every region. Bot games here are worked out from each bot's hidden skill; only your own games run in Dota.</p>
+    <div class="row spread wrap mb"><div class="tabs" id="dtabs" style="margin:0">${tabs}</div><div class="row gap6"><div class="seg" id="dregs">${[["", "All"], ["NA", "NA"], ["EU", "EU"], ["CN", "CN"], ["KR", "KR"]].map(([k, n]) => `<button class="${DL.region === k ? "on" : ""}" data-r="${k}">${n}</button>`).join("")}</div><input type="text" id="dq" placeholder="Search a name" value="${esc(DL.q)}" style="width:190px"><button class="btn" id="dfindme">Find me</button></div></div>
+    <div class="panel" style="padding:6px 8px">${rows ? `<table><thead><tr><th>Rank</th><th>Player</th><th>Server</th><th>Role</th><th>Medal</th><th class="r">MMR</th><th class="r">Record</th><th class="r">Win rate</th><th class="r">Streak</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">${DL.q ? "Nobody matches that search." : "Nobody here yet."}</div>`}</div>
     <div class="pager"><button class="btn" id="dprev" ${d.page <= 0 ? "disabled" : ""}>Previous</button><span class="muted num">Page ${d.page + 1} of ${pages}</span><button class="btn" id="dnext" ${d.page >= pages - 1 ? "disabled" : ""}>Next</button></div>`;
   $("#dtabs").onclick = (e) => { const b = e.target.closest("button"); if (b) { DL.medal = b.dataset.l; DL.page = 0; pageDotaLadder(); } };
+  $("#dregs").onclick = (e) => { const b = e.target.closest("button"); if (b) { DL.region = b.dataset.r; DL.page = 0; pageDotaLadder(); } };
   $("#dq").onchange = (e) => { DL.q = e.target.value.trim(); DL.page = 0; pageDotaLadder(); };
   $("#dprev").onclick = () => { DL.page--; pageDotaLadder(); }; $("#dnext").onclick = () => { DL.page++; pageDotaLadder(); };
   $("#dfindme").onclick = () => { DL.medal = ""; DL.q = ""; DL.page = -1; pageDotaLadder(); };

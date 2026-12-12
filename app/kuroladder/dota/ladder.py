@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HEROES = json.load(open(os.path.join(HERE, "heroes.json"), encoding="utf-8"))
 GSI_PORT = 47816
 PLACEMENTS = 5
-ROSTER_SIZE = 2000
+ROSTER_SIZE = 5000
 
 # Dota's medals. The first seven have 5 stars each; Immortal has none.
 MEDALS = [("herald", "Herald", 0), ("guardian", "Guardian", 770), ("crusader", "Crusader", 1540), ("archon", "Archon", 2310),
@@ -455,10 +455,10 @@ class DotaLadder:
         ranked = self.sim.is_ranked(b)
         return dict(id=b["id"], name=b["name"], rank=rank, ranked=ranked, mmr=round(b["mmr"]) if ranked else None,
                     medal=medal_label(b["mmr"]) if ranked else "Uncalibrated", medal_key=medal_of(b["mmr"])[0] if ranked else "uncalibrated",
-                    role=b["role"], role_name=ROLES[b["role"]], wins=b["wins"], losses=b["losses"], streak=b["streak"],
+                    role=b["role"], role_name=ROLES[b["role"]], wins=b["wins"], losses=b["losses"], streak=b["streak"], region=b["region"],
                     in_game=b["id"] in self.sim.busy, online=b["id"] in self.sim.sessions)
 
-    def ladder_view(self, page=0, per=50, medal=None, q=None):
+    def ladder_view(self, page=0, per=50, medal=None, q=None, region=None):
         """Everyone who has finished placements, best first, with you slotted in. page -1 = the page you are on."""
         with self.lock:
             p = self.player()
@@ -467,7 +467,7 @@ class DotaLadder:
                 key = medal_of(p["mmr"])[0]
                 me = dict(id=0, name=p["name"], ranked=True, mmr=round(p["mmr"]), medal=medal_label(p["mmr"]), medal_key=key,
                           role=p.get("role", 2), role_name=ROLES[p.get("role", 2)], wins=p.get("wins", 0), losses=p.get("losses", 0),
-                          streak=p.get("streak", 0), me=True, in_game=False, online=True)
+                          streak=p.get("streak", 0), region=p.get("region", "NA"), me=True, in_game=False, online=True)
                 i = sum(1 for r in rows if r["mmr"] > me["mmr"])
                 rows.insert(i, me)
             for i, r in enumerate(rows):
@@ -476,7 +476,12 @@ class DotaLadder:
             for r in rows:
                 counts[r["medal_key"]] = counts.get(r["medal_key"], 0) + 1
             total_all = len(rows)
-            if medal:
+            if region:
+                rows = [r for r in rows if r["region"] == region]
+            if medal == "uncalibrated":
+                rows = sorted((self._row(b) for b in self.sim.bots.values() if not self.sim.is_ranked(b) and (not region or b["region"] == region)),
+                              key=lambda r: (-(r["wins"] + r["losses"]), r["name"].lower()))
+            elif medal:
                 rows = [r for r in rows if r["medal_key"] == medal]
             if q:
                 rows = [r for r in rows if str(q).lower() in r["name"].lower()]

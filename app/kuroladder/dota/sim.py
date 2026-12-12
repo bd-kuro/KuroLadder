@@ -22,7 +22,9 @@ PLACEMENTS = 5
 K_BASE = 30.0
 STEP, SLOT = 60, 900
 SLOTS_PER_DAY = 86400 // SLOT
-MAX_CATCHUP_DAYS = 45
+MAX_CATCHUP_DAYS = 21
+PLACEMENT_RUSH = 8.0          # someone still in placements plays this much more: everyone wants their medal
+REGIONS = (("NA", 30, (-8, -5)), ("EU", 34, (0, 3)), ("CN", 23, (8, 8)), ("KR", 13, (9, 9)))     # share of players, time zones
 RUSH_DAYS = 3                 # launch days: everyone plays far more than usual
 BUSY = 2.0                    # everyone sits down to play this much more often than their habits say (a fuller ladder at any hour)
 SKILL_MIN, SKILL_MAX, MMR_MAX = 50.0, 7200.0, 9000.0
@@ -47,11 +49,21 @@ def strength(b, t=None):
     return clamp(s - learning_dip(b["id"], games) + week_swing(b["id"], b["tilt"], t), SKILL_MIN, SKILL_MAX)
 
 
+def region_of_tz(tz):
+    return "NA" if tz <= -4 else "EU" if tz <= 4 else "CN" if tz <= 8 else "KR"
+
+
 def new_traits(rng, pot):
     """What a bot is like, apart from its name: made once."""
-    return dict(pot=float(pot), skill=float(clamp(pot - rng.uniform(0, 350), SKILL_MIN, SKILL_MAX)),
+    roll, region, zone = rng.uniform(0, 100), "NA", (-8, -5)
+    for name, share, tzs in REGIONS:
+        if roll < share:
+            region, zone = name, tzs
+            break
+        roll -= share
+    return dict(region=region, pot=float(pot), skill=float(clamp(pot - rng.uniform(0, 350), SKILL_MIN, SKILL_MAX)),
                 learn=round(rng.uniform(0.002, 0.008), 4), form=0.0, tilt=round(rng.betavariate(2, 5), 2),
-                activity=round(clamp(rng.lognormvariate(0.75, 0.7), 0.2, 12.0), 2), tz=rng.randint(-8, 9), night=round(rng.random(), 2),
+                activity=round(clamp(rng.lognormvariate(0.75, 0.7), 0.2, 12.0), 2), tz=rng.randint(*zone), night=round(rng.random(), 2),
                 trend=0.0, streak=0, peak=0.0, last=0.0, recent=[])
 
 
@@ -79,6 +91,7 @@ class Sim:
             b = dict(r)
             b.update(json.loads(b.pop("sim") or "{}"))
             b["pool"] = json.loads(b["pool"]) if isinstance(b["pool"], str) else b["pool"]
+            b.setdefault("region", region_of_tz(b["tz"]))
             self.bots[b["id"]] = b
         st = self._kv("sim_state", {}) or {}
         self.sessions = {int(k): v for k, v in (st.get("sessions") or {}).items() if int(k) in self.bots}
@@ -87,7 +100,7 @@ class Sim:
         self.busy = {i for g in self.live for i in g["r"] + g["d"]}
         self._rank = None
 
-    TRAITS = ("pot", "skill", "learn", "form", "tilt", "activity", "tz", "night", "trend", "streak", "peak", "last", "recent")
+    TRAITS = ("region", "pot", "skill", "learn", "form", "tilt", "activity", "tz", "night", "trend", "streak", "peak", "last", "recent")
 
     def save(self):
         rows = []
@@ -154,7 +167,8 @@ class Sim:
             if b["id"] in self.sessions:
                 continue
             mean_games = 1.5 + b["activity"] * 0.25
-            if r.random() < BUSY * rush * b["activity"] * self.hour_weight(b, ts) / SLOTS_PER_DAY / mean_games:
+            hurry = PLACEMENT_RUSH if b["wins"] + b["losses"] < PLACEMENTS else 1.0
+            if r.random() < hurry * BUSY * rush * b["activity"] * self.hour_weight(b, ts) / SLOTS_PER_DAY / mean_games:
                 games = 1 + int(r.expovariate(1.0 / mean_games))
                 start = ts + r.uniform(0, SLOT)
                 self.sessions[b["id"]] = start + games * r.uniform(2400, 3300)

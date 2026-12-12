@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "dota_matches":
             return dict(matches=dota().matches(int(q.get("limit", 50))))
         if name == "dota_ladder":
-            return dota().ladder_view(int(q.get("page", 0) or 0), medal=q.get("medal") or None, q=q.get("q") or None)
+            return dota().ladder_view(int(q.get("page", 0) or 0), medal=q.get("medal") or None, q=q.get("q") or None, region=q.get("region") or None)
         if name == "dota_bot":
             out = dota().bot_view(int(q.get("id", 0)))
             if not out:
