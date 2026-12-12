@@ -41,22 +41,66 @@ local function safe(bot)
 	return true
 end
 
--- What to hit next: { kind = "lane", creeps = {...} } or { kind = "camp", idx, loc } or nil
-local function pick(bot)
-	local towers = bot:GetNearbyTowers(1300, true)
-	if towers == nil or #towers == 0 then
-		local lane = bot:GetNearbyLaneCreeps(1500, true)
-		if lane ~= nil and #lane > 0 then return { kind = "lane", creeps = lane } end
+-- The nearest lane whose creeps are fighting somewhere safe for this bot: on its own side of the map, no enemy tower
+-- on top of them, no enemy hero in sight there.
+local LANES = { LANE_TOP, LANE_MID, LANE_BOT }
+local function safeLane(bot)
+	local best, bestD, bestLoc = nil, knob("kfarm_lane_range", 4500), nil
+	for _, lane in ipairs(LANES) do
+		if GetLaneFrontAmount(bot:GetTeam(), lane, false) <= knob("kfarm_lane_depth", 0.62) then
+			local loc = GetLaneFrontLocation(bot:GetTeam(), lane, 0)
+			local d = GetUnitToLocationDistance(bot, loc)
+			if d < bestD then best, bestD, bestLoc = lane, d, loc end
+		end
 	end
-	local minute, best, bestD = math.floor(DotaTime() / 60), nil, knob("kfarm_range", 5200)
+	return best, bestLoc, bestD
+end
+
+local function nearestCamp(bot, range)
+	local minute, best, bestD = math.floor(DotaTime() / 60), nil, range
 	for i, c in ipairs(ownCamps(bot)) do
 		if campOk(bot, c) and cleared[i] ~= minute then
 			local d = GetUnitToLocationDistance(bot, c.location)
 			if d < bestD then best, bestD = i, d end
 		end
 	end
+	return best
+end
+
+-- What to hit next. A wave, then a camp, then a wave: { kind = "lane", creeps } / { kind = "walk", loc } /
+-- { kind = "camp", idx, loc } / nil.
+local function pick(bot)
+	local towers = bot:GetNearbyTowers(1300, true)
+	local nearTower = towers ~= nil and #towers > 0
+	local creeps = (not nearTower) and bot:GetNearbyLaneCreeps(1500, true) or nil
+	if creeps ~= nil and #creeps > 0 then
+		bot.kuroWant = "lane"
+		return { kind = "lane", creeps = creeps }
+	end
+	if bot.kuroWant == "lane" then bot.kuroWant = "camp" end           -- the wave is gone: a camp next
+	if bot.kuroWant ~= "camp" then
+		local lane, loc, d = safeLane(bot)
+		if lane ~= nil and d > 700 then return { kind = "walk", loc = loc } end
+	end
+	local best = nearestCamp(bot, knob("kfarm_range", 5200))
 	if best ~= nil then return { kind = "camp", idx = best, loc = camps[best].location } end
+	local lane, loc = safeLane(bot)
+	if lane ~= nil then return { kind = "walk", loc = loc } end
 	return nil
+end
+
+-- How much of the time a bot of this skill farms this way: none at the bottom, all of it at the top. Decided a
+-- minute at a time so it comes in stretches, like a player who sometimes remembers and sometimes drifts.
+local function onNow(bot, s)
+	local share = (s - knob("kfarm_from", 2)) / math.max(0.01, knob("kfarm_full", 0.9) - knob("kfarm_from", 2))
+	-- the carry lives in the jungle between waves; mid and offlane do it less (real games: about half and a third as many camps)
+	local pos = bot.assignedRole or 1
+	share = share * (pos == 1 and 1 or pos == 2 and knob("kfarm_pos2", 0.6) or knob("kfarm_pos3", 0.4))
+	if share >= 1 then return true end
+	if share <= 0 then return false end
+	local minute = math.floor(DotaTime() / 60)
+	local roll = ((minute * 7919 + bot:GetPlayerID() * 104729 + 13) % 100) / 100
+	return roll < share
 end
 
 -- The desire to farm this way right now, or nil to leave it to Open Hyper AI.
@@ -64,10 +108,11 @@ function F.Desire(bot, base)
 	bot.kuroFarm = nil
 	if not (okS and S) then return nil end
 	local s = S.Skill(bot)
-	if s == nil or s < knob("kfarm_from", 2) then return nil end
+	if s == nil or not onNow(bot, s) then return nil end
 	if type(base) == "number" and base >= 0.9 then return nil end          -- running from something: their call
 	local t = DotaTime()
-	if t < 60 * knob("kfarm_start", 7) or t > 60 * knob("kfarm_end", 32) then return nil end
+	local start = knob("kfarm_start_lo", 12) + (knob("kfarm_start_hi", 7) - knob("kfarm_start_lo", 12)) * s
+	if t < 60 * start or t > 60 * knob("kfarm_end", 32) then return nil end
 	if (bot.assignedRole or 1) > 3 then return nil end
 	if not safe(bot) then return nil end
 	local target = pick(bot)
@@ -99,6 +144,10 @@ function F.Think(bot)
 		end
 		return
 	end
+	if target.kind == "walk" then
+		bot:Action_MoveToLocation(target.loc)
+		return
+	end
 	local d = GetUnitToLocationDistance(bot, target.loc)
 	if d > 450 then
 		bot:Action_MoveToLocation(target.loc)
@@ -108,6 +157,7 @@ function F.Think(bot)
 	local u = neutrals and weakest(neutrals) or nil
 	if u == nil then
 		cleared[target.idx] = math.floor(DotaTime() / 60)                    -- empty: look elsewhere until the next minute
+		bot.kuroWant = nil                                                   -- and back toward a wave
 		return
 	end
 	bot:SetTarget(u)
