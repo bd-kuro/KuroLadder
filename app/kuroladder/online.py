@@ -19,7 +19,7 @@ from . import events as ev
 from . import replay as replay_mod
 from . import roster
 from . import winutil
-from .core import (merge_players, RACE_KEYS, career, ensure_races, set_active_race, sync_active, is_gm, set_lines, lines as league_lines, START_MMR, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
+from .core import (GM_SIZE, merge_players, RACE_KEYS, career, ensure_races, set_active_race, sync_active, is_gm, set_lines, lines as league_lines, START_MMR, MAP_NAMES, MAPS, PLACEMENTS, VERSION, data_dir, fmt_time, league_label, league_of, season_bounds,
                    season_name, REGIONS, hard_act, progress_view)
 from .game import Ladder, match_summary, post_webhook
 from .sim import Sim
@@ -231,10 +231,11 @@ class MirrorSim:
 
     def gm_cut(self, player=None):
         rows = self.standings(player)
-        n = league_lines()["gm_n"]
-        if n and len(rows) >= n:
+        ln = league_lines()
+        n = ln["gm_n"]
+        if n >= GM_SIZE and len(rows) >= n:
             return rows[n - 1]["mmr"]
-        return rows[0]["mmr"] if rows else float(START_MMR)
+        return float(ln["lines"][5])          # Grandmaster has room: reaching Masters is enough
 
     def rank_of(self, mmr):
         rows = self.standings(None)

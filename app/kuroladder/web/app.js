@@ -260,7 +260,7 @@ function rankBlock(p) {
   let bar = "";
   if (p.band_hi) { const f = Math.max(0, Math.min(1, (p.mmr - p.band_lo) / (p.band_hi - p.band_lo)));
     bar = `<div class="bar"><i style="width:${(f * 100).toFixed(1)}%"></i></div><div class="row spread small muted"><span class="num">${p.band_lo}</span><span>${Math.max(0, p.band_hi - p.mmr)} MMR to the next step up</span><span class="num">${p.band_hi}</span></div>`;
-  } else bar = `<div class="small muted mt8">Grandmaster is the top 50 on the ladder. The last of them is on ${p.gm_cut} MMR right now.</div>`;
+  } else bar = `<div class="small muted mt8">Grandmaster is the top 50 players who have reached Masters. You need ${p.gm_cut} MMR to get in right now.</div>`;
   return `<div class="rank">${emblem(p.league, p.tier, 104)}<div style="flex:1"><div class="lname lg-${p.league}">${esc(p.league_name)}</div>
     <div class="mmr num">${p.mmr} MMR <span class="dim" style="font-size:15px">rank ${p.rank} of ${p.total}</span></div>${bar}</div></div>`;
 }
@@ -856,7 +856,6 @@ async function pageSettings() {
           <input type="range" id="gamma" min="0.5" max="2.8" step="0.05" value="${s.gamma > 0 ? s.gamma : (st.sc2.gamma || 1)}" style="width:100%"></label>
         <div class="row wrap gap6" style="margin:-4px 0 6px"><button class="btn" id="gsave">Save gamma</button><button class="btn" id="greset">Use my StarCraft II gamma${st.sc2.gamma ? " (" + st.sc2.gamma + ")" : ""}</button></div>
         <p class="small muted" id="gnote" style="margin:0 0 14px"></p>
-        ${tg("keep_open", "Keep StarCraft II open after the game", "Your window stays so you can look around. It closes when you start the next game or close it yourself.")}
         ${tg("mute_bot", "Mute the opponent's hidden game window", "The bot runs in a second, small StarCraft II window behind yours.")}
         ${tg("confine_cursor", "Keep the mouse inside the game", "Fullscreen and windowed fullscreen only. The mouse is held in your game while it has focus, and let go the moment you alt-tab out.")}
         ${tg("search_feel", "Short search before a match", "A few seconds of searching, like a real queue.")}

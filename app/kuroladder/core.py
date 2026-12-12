@@ -42,7 +42,10 @@ def _jsround(x: float) -> int:
 def lines_from(mmrs_desc) -> dict:
     """League lines for a ladder, given every ranked MMR sorted best first."""
     n = len(mmrs_desc)
-    gm_n = min(GM_SIZE, n)
+    # Grandmaster: the top 50, and only players who have reached the Masters line
+    gm_n = 0
+    while gm_n < GM_SIZE and gm_n < n and mmrs_desc[gm_n] >= DEFAULT_LINES[5]:
+        gm_n += 1
     return dict(lines=list(DEFAULT_LINES), gm_n=gm_n, gm_cut=_jsround(mmrs_desc[gm_n - 1] * 10) / 10.0 if gm_n else None, n=n)
 
 
@@ -62,7 +65,7 @@ def lines() -> dict:
 
 
 def is_gm(rank) -> bool:
-    """Grandmaster is the top 50 of the ladder (everyone ranked while fewer than 50 are)."""
+    """Grandmaster is the top 50 of the ladder, counting only players at or above the Masters line."""
     return bool(rank) and rank <= _L["gm_n"]
 
 

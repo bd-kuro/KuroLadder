@@ -908,7 +908,7 @@ class Ladder:
                                       tilt=b["tilt"], gg=b["gg"], lines=lines)),
                 fullscreen=s["display_mode"] != "windowed", display_mode=s["display_mode"], gamma=s["gamma"],
                 window_size=[int(x) for x in s["window_size"].split("x")],
-                gamma_save=os.path.join(data_dir(), "gamma_restore.json"), keep_open=bool(s.get("keep_open", True)),
+                gamma_save=os.path.join(data_dir(), "gamma_restore.json"), keep_open=False,      # StarCraft II closes an API game's window by itself, so there is nothing to keep open
                 mute_bot=bool(s.get("mute_bot", True)), confine_cursor=bool(s.get("confine_cursor", True)),
                 replay_path=os.path.join(replays, replay_name),
                 status_path=os.path.join(d, "status.json"), result_path=os.path.join(d, "result.json"),

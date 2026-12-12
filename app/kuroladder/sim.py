@@ -121,10 +121,11 @@ class Sim:
     def gm_cut(self, player=None):
         """MMR of the last Grandmaster right now (Grandmaster is the top 50 of the ladder)."""
         rows = self.standings(player)
-        n = core.lines()["gm_n"]
-        if n and len(rows) >= n:
+        ln = core.lines()
+        n = ln["gm_n"]
+        if n >= core.GM_SIZE and len(rows) >= n:
             return rows[n - 1]["mmr"]
-        return rows[0]["mmr"] if rows else float(START_MMR)
+        return float(ln["lines"][5])          # Grandmaster has room: reaching Masters is enough
 
     def rank_of(self, mmr):
         rows = self.standings(None)
