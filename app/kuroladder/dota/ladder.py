@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HEROES = json.load(open(os.path.join(HERE, "heroes.json"), encoding="utf-8"))
 GSI_PORT = 47816
 PLACEMENTS = 5
-ROSTER_SIZE = 1000
+ROSTER_SIZE = 2000
 
 # Dota's medals. The first seven have 5 stars each; Immortal has none.
 MEDALS = [("herald", "Herald", 0), ("guardian", "Guardian", 770), ("crusader", "Crusader", 1540), ("archon", "Archon", 2310),
