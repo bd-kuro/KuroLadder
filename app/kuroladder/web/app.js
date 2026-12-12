@@ -128,16 +128,53 @@ const troBadges = (o) => Object.entries(o || {}).map(([k, v]) => { const [kind, 
   .sort((x, y) => TROPHY_ORDER.indexOf(x[0]) - TROPHY_ORDER.indexOf(y[0]) || PLACE_ORDER.indexOf(x[1]) - PLACE_ORDER.indexOf(y[1]))
   .map(([kind, place, v]) => `<span class="trophy" title="${esc(TROPHY_KIND[kind] || kind)}: ${esc(place)}">${trophyArt(kind, place, 40)}<span><b>${esc(TROPHY_KIND[kind] || kind)}</b><br><span class="muted">${esc(place)}${v > 1 ? " ×" + v : ""}</span></span></span>`).join("");
 async function catalog() { if (!S.catalog) S.catalog = await api("catalog").catch(() => ({ achievements: [] })); return S.catalog; }
-const titleOf = (cat, prog) => { const a = prog && prog.title && (cat.achievements || []).find((x) => x.id === prog.title); return a ? a.title : ""; };
+// Titles: achievement titles, act titles ("E1 A2 Diamond 1": your best league that act) and tournament
+// titles ("E1 A2 Kuro Cup Champion"). Acts are counted from 0 on the service; three acts make an episode.
+const actTag = (no) => `E${Math.floor(no / 3) + 1} A${(no % 3) + 1}`;
+function actNoOf(key, v) {
+  if (v && v.no != null) return v.no;
+  const se = S.state && S.state.season; if (!se || !se.key) return null;
+  const [y, m] = key.split("-").map(Number), [y2, m2] = se.key.split("-").map(Number), back = (y2 - y) * 12 + (m2 - m);
+  return back >= 0 && se.number - back >= 0 ? se.number - back : null;
+}
+function tierFromMmr(league, mmr) {
+  const l = S.state && S.state.lines && S.state.lines.lines, i = ["bronze", "silver", "gold", "platinum", "diamond", "masters"].indexOf(league);
+  if (!l || i < 0) return 0;
+  const pos = (mmr - l[i]) / ((l[i + 1] - l[i]) / 3);
+  return pos < 1 ? 3 : pos < 2 ? 2 : 1;
+}
+function titleText(cat, prog, id) {
+  if (!id) return "";
+  const a = (cat.achievements || []).find((x) => x.id === id); if (a) return a.title || "";
+  const [kind, key, ev] = String(id).split(":");
+  if (kind === "act") {
+    const v = (prog.acts || {})[key], no = actNoOf(key, v); if (!v || no == null) return "";
+    const tier = v.league === "grandmaster" ? 0 : (v.tier || tierFromMmr(v.league, v.mmr));
+    return `${actTag(no)} ${LNAME[v.league] || v.league}${tier ? " " + tier : ""}`;
+  }
+  if (kind === "champ") {
+    const v = (prog.champ || {})[key], no = actNoOf(key, v); if (!v || no == null || !((v.won || {})[ev] > 0)) return "";
+    return `${actTag(no)} ${TROPHY_KIND[ev] || ev} Champion`;
+  }
+  return "";
+}
+function titleChoices(cat, g) {
+  const out = (cat.achievements || []).filter((a) => a.title && (g.achievements || {})[a.id]).map((a) => [a.id, a.title]);
+  const recent = (o) => Object.keys(o || {}).sort().reverse();
+  for (const k of recent(g.champ)) for (const ev of Object.keys(g.champ[k].won || {})) { const id = `champ:${k}:${ev}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
+  for (const k of recent(g.acts)) { const id = `act:${k}`, t = titleText(cat, g, id); if (t) out.push([id, t]); }
+  return out;
+}
+const titleOf = (cat, prog) => (prog && prog.title ? titleText(cat, prog, prog.title) : "");
 const levelBar = (label, lv, cls) => `<div class="lvl ${cls || ""}"><div class="row spread"><span>${label}</span><span class="num"><b>Level ${lv.level}</b> <span class="muted">${lv.level >= 100 ? "max" : lv.into + " / " + lv.need + " XP"}</span></span></div><div class="bar"><i style="width:${lv.level >= 100 ? 100 : (100 * lv.into / lv.need).toFixed(1)}%"></i></div></div>`;
 function progressPanels(p, cat, mine) {
   const g = p.progress; if (!g) return "";
   const got = g.achievements || {}, list = cat.achievements || [];
   const ach = list.map((a) => `<div class="ach ${got[a.id] ? "got" : ""}" title="${got[a.id] ? "Unlocked " + new Date(got[a.id] * 1000).toLocaleDateString() : "Locked"}"><b>${esc(a.name)}</b><span>${esc(a.desc)}</span>${a.title ? `<em>Title: ${esc(a.title)}</em>` : ""}</div>`).join("");
   const n = list.filter((a) => got[a.id]).length;
-  const titles = list.filter((a) => a.title && got[a.id]);
-  const pick = mine ? `<div class="row gap6 wrap mt8"><label class="small muted" for="titlesel">Title</label><select id="titlesel" class="sel"><option value="">None</option>${titles.map((a) => `<option value="${a.id}" ${g.title === a.id ? "selected" : ""}>${esc(a.title)}</option>`).join("")}</select>${titles.length ? "" : '<span class="small muted">Unlock achievements to earn titles.</span>'}</div>` : "";
-  const acts = Object.entries(g.acts || {}).sort().map(([k, v]) => `<span class="actbadge lg-${esc(v.league)}" title="Best league in ${esc(k)}: ${v.mmr} MMR">${emblem(v.league, 1, 34)}<span>${esc(k)}</span></span>`).join("");
+  const titles = titleChoices(cat, g);
+  const pick = mine ? `<div class="row gap6 wrap mt8"><label class="small muted" for="titlesel">Title</label><select id="titlesel" class="sel"><option value="">None</option>${titles.map(([tid, t]) => `<option value="${esc(tid)}" ${g.title === tid ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>${titles.length ? "" : '<span class="small muted">Finish placements, win a tournament or unlock achievements to earn titles.</span>'}</div>` : "";
+  const acts = Object.entries(g.acts || {}).sort().map(([k, v]) => { const no = actNoOf(k, v); return `<span class="actbadge lg-${esc(v.league)}" title="Best league in ${esc(k)}: ${v.mmr} MMR">${emblem(v.league, v.tier || 1, 34)}<span>${no == null ? esc(k) : actTag(no)}</span></span>`; }).join("");
   return `<div class="grid g2 mb"><div class="panel"><h2>Levels</h2>${levelBar("Account", g.account, "main")}
       ${levelBar(raceChip("terran") + " Terran", g.races.terran)}${levelBar(raceChip("zerg") + " Zerg", g.races.zerg)}${levelBar(raceChip("protoss") + " Protoss", g.races.protoss)}
       <p class="small muted" style="margin:10px 0 0">XP comes from rated games: 100 for playing, 60 for a win, up to 60 for time played, 40 for a placement game, 100 for your first win of the day.</p>${pick}

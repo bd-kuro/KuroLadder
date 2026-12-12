@@ -812,7 +812,13 @@ async function trophy(env, p, body, now) {
   rec.trophy_at = now;
   p.rec = rec;
   const freshAch = [];
-  if (place === "Champion") grant(progOf(p), `${kind}_champ`, now, freshAch);
+  if (place === "Champion") {
+    const g = progOf(p);
+    grant(g, `${kind}_champ`, now, freshAch);
+    const sm = await getMeta(env, ["season_key", "season_no"], now);
+    const c = ((g.champ ||= {})[sm.season_key] ||= { no: Number(sm.season_no) || 0, won: {} });
+    c.won[kind] = (c.won[kind] || 0) + 1;
+  }
   const stmts = [run(env, "UPDATE players SET rec=? WHERE id=?", JSON.stringify(rec), p.id)];
   if (kind === "pro") {
     const m = await getMeta(env, ["season_key"], now);
@@ -879,7 +885,7 @@ async function friendGame(env, p, body, now) {
     if (e.ranked) { e.peak = Math.max(e.peak, e.mmr); e.season_peak = Math.max(e.season_peak, e.mmr); }
     addRecord(x, won, raceOf(opp), info.map);
     const earned = progress(x, { won, race: raceOf(x), dur: info.dur, placement, friend: true, oppAbove: before[opp.id] - before[x.id], streakBefore,
-      seasonKey: m.season_key }, now, e);
+      seasonKey: m.season_key, seasonNo }, now, e);
     syncMirror(x);
     result[String(x.id)] = { race: e.race, before: before[x.id], after: e.mmr, delta: e.mmr - before[x.id], placement, placements_left: e.placements_left,
       ranked: !!e.ranked, won, opp: { id: -opp.id, name: opp.name, before: before[opp.id] }, progress: earned };
@@ -1046,6 +1052,33 @@ function progOf(p) {
   g.xp = g.xp || 0; g.rx ||= {}; g.ach ||= {}; g.g = g.g || 0; g.w = g.w || 0; g.rw ||= {}; g.acts ||= {};
   return g;
 }
+// tier 3 (low) to 1 (high) inside a league, as the app works it out; 0 for Grandmaster
+function tierOf(mmr, league) {
+  const i = LEAGUE_KEYS.indexOf(league);
+  if (i < 0 || league === "grandmaster") return 0;
+  const lo = LINES[i], hi = LINES[i + 1];
+  const pos = (mmr - lo) / ((hi - lo) / 3);
+  return pos < 1 ? 3 : pos < 2 ? 2 : 1;
+}
+// Act titles ("E1 A2 Diamond 1") and tournament titles ("E1 A2 Kuro Cup Champion") need the act's number.
+// Badges saved before 1.7.1 only have the month, and acts are calendar months in a row, so count back.
+function actNo(key, nowKey, nowNo) {
+  const [y, m] = String(key).split("-").map(Number), [y2, m2] = String(nowKey).split("-").map(Number);
+  const back = (y2 - y) * 12 + (m2 - m);
+  return Number.isFinite(back) && back >= 0 && nowNo - back >= 0 ? nowNo - back : null;
+}
+function fillActNos(g, nowKey, nowNo) {
+  for (const [k, v] of Object.entries(g.acts || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
+  for (const [k, v] of Object.entries(g.champ || {})) if (v && v.no == null) { const n = actNo(k, nowKey, nowNo); if (n != null) v.no = n; }
+}
+// The titles a player can wear besides achievement titles: "act:<month>" and "champ:<month>:<kind>".
+function titleOk(g, id) {
+  if (ACH[id]) return !!(ACH[id].title && g.ach[id]);
+  const [kind, key, ev] = String(id).split(":");
+  if (kind === "act") return !!(g.acts && g.acts[key] && g.acts[key].no != null);
+  if (kind === "champ") return !!(g.champ && g.champ[key] && g.champ[key].no != null && (g.champ[key].won || {})[ev] > 0);
+  return false;
+}
 function grant(g, id, now, fresh) { if (ACH[id] && !g.ach[id]) { g.ach[id] = Math.floor(now); if (fresh) fresh.push(id); } }
 // One rated game for one player. ev: { won, race, dur, placement, friend, oppAbove, streakBefore, seasonKey }.
 // Call it after the player's MMR, record and streak have been updated. Returns what this game earned.
@@ -1083,8 +1116,9 @@ function progress(p, ev, now, r = p) {
     // the best league reached in each act is kept as that act's badge
     const best = g.acts[ev.seasonKey];
     if (ev.seasonKey && (!best || at > LEAGUE_KEYS.indexOf(best.league) || (best.league === league && r.mmr > best.mmr))) {
-      g.acts[ev.seasonKey] = { league, mmr: Math.round(r.mmr), race: r.race || ev.race };
+      g.acts[ev.seasonKey] = { league, tier: tierOf(r.mmr, league), mmr: Math.round(r.mmr), race: r.race || ev.race, no: ev.seasonNo ?? null };
     }
+    if (ev.seasonKey && ev.seasonNo != null) fillActNos(g, ev.seasonKey, ev.seasonNo);
   }
   const after = levelOf(g.xp).level;
   for (const n of [10, 25, 50]) if (after >= n) grant(g, "level_" + n, now, fresh);
@@ -1219,7 +1253,7 @@ async function result(env, p, body, now, ctx) {
   if (placement) { e.placements_left -= 1; if (e.placements_left === 0) { e.ranked = 1; e.season_peak = e.mmr; } }
   if (e.ranked) { e.peak = Math.max(e.peak, e.mmr); e.season_peak = Math.max(e.season_peak, e.mmr); }
   addRecord(p, won, info.bot_race, map);
-  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key }, now, e);
+  const earned = progress(p, { won, race: myRace, dur, placement, friend: false, oppAbove: oppEst - before, streakBefore, seasonKey: m.season_key, seasonNo }, now, e);
   syncMirror(p);
   const opps = [...safeParse(p.last_opps), b.id].slice(-10);
   // the bot's side of the same game
@@ -1434,8 +1468,9 @@ export default {
         const g = progOf(p);
         if (body.title !== undefined) {
           const want = String(body.title || "");
+          if (want && !ACH[want]) { const sm = await getMeta(env, ["season_key", "season_no"], now); fillActNos(g, sm.season_key, Number(sm.season_no) || 0); }
           if (!want) delete g.title;
-          else if (ACH[want] && ACH[want].title && g.ach[want]) g.title = want;
+          else if (titleOk(g, want)) g.title = want;
           else return fail(400, "You have not unlocked that title.");
         }
         await run(env, "UPDATE players SET race=?, region=?, webhook=?, rec=? WHERE id=?", race, region, hook, JSON.stringify(p.rec), p.id).run();
