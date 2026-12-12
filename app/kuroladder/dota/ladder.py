@@ -255,7 +255,9 @@ class DotaLadder:
             installed = setup.install_script(p)
             setup.write_gsi_config(p, GSI_PORT, g.token)
             setup.write_lineup(p, c["lineup_id"], [b["name"] for b in c["team"]], [b["name"] for b in c["enemy"]],
-                               [b["hero"] for b in c["team"]], [b["hero"] for b in c["enemy"]])
+                               [b["hero"] for b in c["team"]], [b["hero"] for b in c["enemy"]],
+                               skill=dict([(b["hero"], b["mmr"]) for b in c["team"] + c["enemy"]],
+                                          radiant=c["avg_team"], dire=c["avg_enemy"]))
             c["match"] = watch.Match(c["lineup_id"], "radiant", os.path.join(p["game"], "replays"), started_after=time.time() - 5,
                                      expected_heroes={"radiant": [b["hero"] for b in c["team"]], "dire": [b["hero"] for b in c["enemy"]]},
                                      gsi=g)

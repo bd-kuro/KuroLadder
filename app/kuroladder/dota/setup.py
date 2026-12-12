@@ -175,7 +175,8 @@ def _lua_list(items):
     return "{\n" + "".join("    %s,\n" % _lua_str(i) for i in items) + "}"
 
 
-def render_lineup(lineup_id, radiant_names, dire_names, radiant_heroes=None, dire_heroes=None, template=TEMPLATE):
+def render_lineup(lineup_id, radiant_names, dire_names, radiant_heroes=None, dire_heroes=None, template=TEMPLATE,
+                  skill=None, knobs=None):
     """Open Hyper AI's Customize file with our names, picks and id. Heroes: internal names or 'Random'."""
     s = open(template, encoding="utf-8").read()
 
@@ -191,7 +192,12 @@ def render_lineup(lineup_id, radiant_names, dire_names, radiant_heroes=None, dir
     sub(r"Customize\.Dire_Heros = \{.*?\n\}", "Customize.Dire_Heros = " + _lua_list(dire_heroes or ["Random"]))
     sub(r"Customize\.Radiant_Names = \{.*?\n\}", "Customize.Radiant_Names = " + _lua_list(radiant_names or ["Random"]))
     sub(r"Customize\.Dire_Names = \{.*?\n\}", "Customize.Dire_Names = " + _lua_list(dire_names or ["Random"]))
-    sub(r"\nreturn Customize", "\nCustomize.KuroLineupId = %s\n\nreturn Customize" % _lua_str(lineup_id))
+    extra = "Customize.KuroLineupId = %s\n" % _lua_str(lineup_id)
+    if skill:           # {"npc_dota_hero_x": mmr, ..., "radiant": team average, "dire": team average}
+        extra += "Customize.KuroSkill = {\n" + "".join("    [%s] = %d,\n" % (_lua_str(k), int(v)) for k, v in skill.items()) + "}\n"
+    if knobs:
+        extra += "Customize.KuroKnobs = {\n" + "".join("    [%s] = %s,\n" % (_lua_str(k), float(v)) for k, v in knobs.items()) + "}\n"
+    sub(r"\nreturn Customize", "\n" + extra + "\nreturn Customize")
     return "-- Written by KuroLadder for one game. It is replaced before every game.\n" + s
 
 
