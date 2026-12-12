@@ -294,3 +294,21 @@ tr.dropzone td:first-child { box-shadow: inset 4px 0 0 var(--loss); }
 tr.dropzone td { color: var(--mute); }
 .kwc { background: linear-gradient(100deg, #2a1f0a 0%, var(--panel) 55%); border-color: #6b5320; }
 .kwc h2 { color: var(--gold); }
+
+/* chat */
+.chat { display: grid; grid-template-columns: 210px 1fr; border: 1px solid var(--line); background: var(--panel); height: calc(100vh - 210px); min-height: 380px; }
+.chat .chans { border-right: 1px solid var(--line); overflow-y: auto; padding: 6px 0; }
+.chat .chan { display: block; padding: 9px 12px; font-weight: 700; color: var(--mute); border-left: 3px solid transparent; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat .chan:hover { color: var(--text); background: #ffffff06; }
+.chat .chan.on { color: var(--text); border-left-color: var(--red2); background: linear-gradient(90deg, #e0193e22, transparent 70%); }
+.chat .chan .tag { float: right; font-size: 11px; background: var(--red); color: #fff; padding: 1px 7px; border-radius: 9px; }
+.chat .cmain { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.chat .chead { padding: 10px 14px; border-bottom: 1px solid var(--line); font-weight: 800; }
+.chat .clog { flex: 1; overflow-y: auto; padding: 10px 14px; line-height: 1.55; }
+.chat .cl { overflow-wrap: anywhere; }
+.chat .cl .ct { color: var(--mute); font-size: 11px; opacity: .7; margin-right: 4px; }
+.chat .cl .cn { font-weight: 700; color: var(--violet2); }
+.chat .cl .cn.me, .chat .cl.mine { color: var(--text); }
+.chat .cl .cn.me { color: var(--red2); }
+.chat .cform { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
+.chat .cform input { flex: 1; }

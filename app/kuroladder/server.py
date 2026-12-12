@@ -256,6 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             return out
         if name == "dota_stats":
             return dota().stats_view()
+        if name == "dota_social":
+            return dota().social_view(q.get("channel") or None, int(q.get("after", 0) or 0))
         if name == "meta":
             return dict(regions=REGION_NAMES, leagues=LEAGUE_NAMES, maps=[dict(key=m, name=MAP_NAMES[m]) for m in MAPS], styles=STYLE_NAMES,
                         version=VERSION)
@@ -344,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
             return dict(event=L.leave_event())
         if name == "dota_onboard":
             return dota().onboard(b.get("name") or L.player().get("name"), b.get("start"))
+        if name == "dota_social":
+            return dota().social_do(b.get("what"), channel=b.get("channel"), text=b.get("text"), id=b.get("id"))
         if name == "dota_role":
             return dota().set_role(b.get("role"))
         if name == "dota_find":

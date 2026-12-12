@@ -17,6 +17,7 @@ import time
 from ..core import data_dir
 from ..roster import make_name
 from . import SCRIPT_VERSION, setup, sim as dsim, watch
+from .social import Social
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEROES = json.load(open(os.path.join(HERE, "heroes.json"), encoding="utf-8"))
@@ -82,12 +83,57 @@ def lobby_difficulty(mmr):
     return "Easy" if mmr < 300 else "Medium" if mmr < 1540 else "Hard"
 
 
+class _Rows:
+    """What a query gave back, already read (so nothing is left open on the connection)."""
+
+    def __init__(self, cur):
+        self.rows = cur.fetchall() if cur.description else []
+        self.lastrowid = cur.lastrowid
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+class _DB:
+    """One SQLite connection shared by the app's request threads and the ladder's own clock: one call at a time."""
+
+    def __init__(self, path, lock):
+        self.con = sqlite3.connect(path, check_same_thread=False)
+        self.con.row_factory = sqlite3.Row
+        self.lock = lock
+
+    def execute(self, sql, args=()):
+        with self.lock:
+            return _Rows(self.con.execute(sql, args))
+
+    def executemany(self, sql, rows):
+        with self.lock:
+            self.con.executemany(sql, rows)
+
+    def executescript(self, sql):
+        with self.lock:
+            self.con.executescript(sql)
+
+    def commit(self):
+        with self.lock:
+            self.con.commit()
+
+    def close(self):
+        with self.lock:
+            self.con.close()
+
+
 class DotaLadder:
     def __init__(self, path=None):
         self.path = path or os.path.join(data_dir(), "dota.db")
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
+        self.db = _DB(self.path, self.lock)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS bots (id INTEGER PRIMARY KEY, name TEXT, mmr REAL, role INTEGER, pool TEXT, habit TEXT,
@@ -101,6 +147,7 @@ class DotaLadder:
             self.db.execute("ALTER TABLE bots ADD COLUMN sim TEXT")
         self._make_roster()
         self.sim = dsim.Sim(self.db)
+        self.social = Social(self)
         self.current = None
         self.gsi = None
         self.dota_root = None
@@ -123,7 +170,9 @@ class DotaLadder:
         with self.lock:
             c = self.current
             hold = [b["id"] for b in c["team"] + c["enemy"]] if c and c["phase"] in ("found", "launching", "playing") else []
-            return self.sim.advance(now, hold=hold)
+            n = self.sim.advance(now, hold=hold + self.social.hold())
+            self.social.tick(now)
+            return n
 
     def _check_reader(self):
         try:
@@ -231,12 +280,19 @@ class DotaLadder:
             if not self.find_dota():
                 raise ValueError("Dota 2 was not found on this PC.")
             rng = random.Random()
-            mmr = p["mmr"]
-            used, heroes = set(), set()
+            party = [self.sim.bots[i] for i in self.social.hold() if i in self.sim.bots]
+            mmr = (p["mmr"] + sum(b["mmr"] for b in party)) / (1 + len(party))          # a party is matched on its average
+            used, heroes = {b["id"] for b in party}, set()
             team, enemy = [], []
+            my_role = p.get("role", 2)
+            seats = {}                                   # role -> party member: their own role if it is free, else the next free one
+            for b in party:
+                free = [x for x in sorted(ROLES) if x != my_role and x not in seats]
+                seats[b["role"] if b["role"] in free else free[0]] = b
 
             def pick(role, side):
-                b = self._bots_near(mmr + rng.gauss(0, 120), role, 1, used, rng)[0]
+                b = seats.get(role) if side is team else None
+                b = b or self._bots_near(mmr + rng.gauss(0, 120), role, 1, used, rng)[0]
                 used.add(b["id"])
                 pool = [h for h in b["pool"] if h not in heroes] or \
                        [h for h, d in HEROES.items() if d["pos"][role - 1] >= 30 and not d["weak"] and h not in heroes and h not in setup.BLOCKED_HEROES]
@@ -254,6 +310,7 @@ class DotaLadder:
             self.current = dict(phase="found", lineup_id="KL-" + secrets.token_hex(4), ts=time.time(), team=team, enemy=enemy,
                                 my_role=p.get("role", 2), avg_team=(sum(b["mmr"] for b in team) + mmr) / 5, avg_enemy=avg_enemy,
                                 difficulty=lobby_difficulty(enemy_skill), placement=p.get("placements_left", 0) > 0)
+            self.social.on_found()
             return self.current_view()
 
     def cancel(self):
@@ -275,7 +332,15 @@ class DotaLadder:
         if self.gsi is None:
             token = self.kv("gsi_token") or setup.new_token()
             self.set_kv("gsi_token", token)
-            self.gsi = watch.GsiServer(GSI_PORT, token).start()
+            err = None
+            for port in range(GSI_PORT, GSI_PORT + 6):          # the next port up if something (even this app) holds the first
+                try:
+                    self.gsi = watch.GsiServer(port, token).start()
+                    break
+                except OSError as e:
+                    err = e
+            if self.gsi is None:
+                raise ValueError("Could not open a port for Dota's live stats: %s" % err)
         return self.gsi
 
     def launch(self, open_dota=True):
@@ -290,7 +355,7 @@ class DotaLadder:
             g.reset()
             p = setup.paths(root)
             installed = setup.install_script(p)
-            setup.write_gsi_config(p, GSI_PORT, g.token)
+            setup.write_gsi_config(p, g.port, g.token)
             setup.write_lineup(p, c["lineup_id"], [b["name"] for b in c["team"]], [b["name"] for b in c["enemy"]],
                                [b["hero"] for b in c["team"]], [b["hero"] for b in c["enemy"]],
                                skill=dict([(b["hero"], b.get("skill", b["mmr"])) for b in c["team"] + c["enemy"]],
@@ -375,6 +440,7 @@ class DotaLadder:
                           won, time.time(), extra_r=[before], heroes={b["id"]: b["hero"] for b in c["team"] + c["enemy"]},
                           dur=r.get("duration_s"))
             self.sim.save()
+            self.social.after_match(c, won, me)
         outcome = "void" if won is None else ("win" if won else "loss")
         lineup = {k: c[k] for k in ("lineup_id", "team", "enemy", "my_role", "avg_team", "avg_enemy", "difficulty")}
         cur = self.db.execute("INSERT INTO matches (ts,status,outcome,mmr_before,mmr_after,delta,placement,duration,hero,role,lineup,result,reason) "
@@ -447,7 +513,7 @@ class DotaLadder:
                     replay=res.get("replay"), medal_after=medal_label(r["mmr_after"]))
 
     def view(self):
-        return dict(profile=self.profile_view(), dota=self.dota_status(), current=self.current_view(), recent=self.matches(10),
+        return dict(social=dict(unread=self.social.unread(), party=len(self.social.party)), profile=self.profile_view(), dota=self.dota_status(), current=self.current_view(), recent=self.matches(10),
                     roles=ROLES, start_options=[["new", "Brand new to Dota"], ["some", "Played a little"], ["experienced", "Played a lot"]])
 
     # ------------------------------------------------------------------ the ladder pages
@@ -510,7 +576,8 @@ class DotaLadder:
                 side = "team" if any(x["id"] == b["id"] for x in lu["team"]) else "enemy" if any(x["id"] == b["id"] for x in lu["enemy"]) else None
                 if side:
                     with_you.append(dict(id=m["id"], ts=m["ts"], outcome=m["outcome"], side=side))
-            out.update(habit=b["habit"], heroes=[dict(hero=h, hero_name=hero_name(h)) for h in b["pool"]],
+            fr = self.db.execute("SELECT state FROM friends WHERE bot_id=?", (b["id"],)).fetchone()
+            out.update(friend=fr["state"] if fr else None, state=self.social.state_of(b["id"]), habit=b["habit"], heroes=[dict(hero=h, hero_name=hero_name(h)) for h in b["pool"]],
                        peak=round(b["peak"]) if ranked and b["peak"] else None, peak_medal=medal_label(b["peak"]) if ranked and b["peak"] else None,
                        recent=[dict(ts=x[0], won=bool(x[1]), delta=x[2] if ranked else None, hero=x[3], hero_name=hero_name(x[3]), dur=x[4])
                                for x in b["recent"]], with_you=with_you)
@@ -549,3 +616,38 @@ class DotaLadder:
                              lh10=round(tot["lh10"] / n10, 1) if tot["n10"] else None, dur=round(tot["dur"] / g)),
                     heroes=sorted(heroes.values(), key=lambda t: -t["games"]), roles=sorted(roles.values(), key=lambda t: -t["games"]),
                     curve=curve, profile=self.profile_view())
+
+    # ------------------------------------------------------------------ chat, friends, party (dota/social.py)
+    def social_do(self, what, **a):
+        with self.lock:
+            S = self.social
+            if what == "say":
+                S.say(a.get("channel") or "general", a.get("text"))
+            elif what == "seen":
+                S.mark_seen(a.get("channel") or "general")
+            elif what == "request":
+                S.request(a.get("id"))
+            elif what in ("accept", "decline"):
+                S.answer(a.get("id"), what == "accept")
+            elif what == "remove":
+                S.remove(a.get("id"))
+            elif what == "invite":
+                S.invite(a.get("id"))
+            elif what == "kick":
+                S.kick(a.get("id"))
+            elif what == "leave":
+                for i in list(S.party):
+                    S.kick(i)
+            else:
+                raise ValueError("Unknown action.")
+            return self.social_view(a.get("channel"))
+
+    def social_view(self, channel=None, after=0):
+        with self.lock:
+            S = self.social
+            S.tick()
+            out = dict(S.friends_view(), threads=S.threads(), unread=S.unread(), online=len(self.sim.sessions), me=(self.player() or {}).get("name"))
+            if channel:
+                out["channel"] = channel
+                out["messages"] = S.chat_view(channel, after)
+            return out
