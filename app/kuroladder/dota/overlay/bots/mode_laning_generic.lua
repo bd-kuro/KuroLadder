@@ -34,6 +34,7 @@ local isChangePosMessageDone     = false
 if Utils.BuggyHeroesDueToValveTooLazy[botName] then local_mode_laning_generic = dofile( GetScriptDirectory().."/FunLib/override_generic/mode_laning_generic" ) end
 
 function GetDesire()
+	if okKuro and Kuro and Kuro.Track then Kuro.Track(bot) end
 	PickOneAnnouncer()
 	AnnounceMessages()
 

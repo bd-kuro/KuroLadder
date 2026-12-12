@@ -275,6 +275,11 @@ class Handler(BaseHTTPRequestHandler):
             return dota().social_view(q.get("channel") or None, int(q.get("after", 0) or 0))
         if name == "dota_cup":
             return dota().cups.view()
+        if name == "dota_teams":
+            out = dota().teams.view(int(q["id"]) if q.get("id") else None)
+            if out is None:
+                raise ValueError("Team not found.")
+            return out
         if name == "dota_learn":
             return dota().learn_view()
         if name == "sc2_social":
@@ -369,6 +374,20 @@ class Handler(BaseHTTPRequestHandler):
             return dict(event=L.leave_event())
         if name == "dota_onboard":
             return dota().onboard(b.get("name") or L.player().get("name"), b.get("start"))
+        if name == "dota_teams":
+            T = dota().teams
+            what = b.get("what")
+            if what == "join":
+                return T.join(int(b.get("id")))
+            if what == "decline":
+                return T.decline(int(b.get("id")))
+            if what == "leave":
+                T.leave()
+                return T.view()
+            if what == "play":
+                T.play(b.get("fixture"))
+                return T.view()
+            raise ValueError("Unknown action.")
         if name == "dota_cup":
             C = dota().cups
             what = b.get("what")

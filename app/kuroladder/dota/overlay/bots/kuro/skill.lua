@@ -113,14 +113,22 @@ local function track(bot)
 	if window ~= bot.kuroWindow and window <= 3 then
 		local parts = {}
 		for n, c in pairs(bot.kuroModes) do parts[#parts + 1] = n .. "=" .. c end
+		for n, c in pairs(bot.kuroHooks or {}) do parts[#parts + 1] = "H" .. n .. "=" .. c end
 		bot:ActionImmediate_Chat("KL|" .. string.sub(bot:GetUnitName(), 15) .. "|" .. bot.kuroWindow .. "|" .. table.concat(parts, ","), true)
 		bot.kuroModes = {}
 		bot.kuroWindow = window
 	end
 end
 
+function M.Track(bot)
+	if knob("trace", 0) == 1 then pcall(track, bot) end
+end
+
 function M.Desire(kind, bot, d)
-	if kind == "farm" and knob("trace", 0) == 1 then pcall(track, bot) end
+	if knob("trace", 0) == 1 then
+		bot.kuroHooks = bot.kuroHooks or {}
+		bot.kuroHooks[kind] = (bot.kuroHooks[kind] or 0) + 1
+	end
 	if type(d) ~= "number" or d >= 0.9 then return d end
 	local s = M.Skill(bot)
 	if s == nil then return d end
