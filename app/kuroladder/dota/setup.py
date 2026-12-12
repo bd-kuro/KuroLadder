@@ -120,6 +120,28 @@ do
 end
 
 """
+_KFARM_HOOK = """
+-- KuroLadder: a better core's own farming loop (kuro/farm.lua), while it applies
+do
+	local okKF, KF = pcall(require, GetScriptDirectory()..'/kuro/farm')
+	if okKF and KF and GetDesire and Think then
+		local kfDesire, kfThink = GetDesire, Think
+		function GetDesire()
+			local d = kfDesire()
+			local ok, k = pcall(KF.Desire, GetBot(), d)
+			if ok and k ~= nil then return k end
+			return d
+		end
+		function Think()
+			if KF.Active(GetBot()) then
+				local ok = pcall(KF.Think, GetBot())
+				if ok then return end
+			end
+			return kfThink()
+		end
+	end
+end
+"""
 HOOKS = [  # (file, text to put the addition in front of, or None for the end of the file, addition)
     ("mode_farm_generic.lua", None, _DESIRE_HOOK % "farm"),
     ("mode_push_tower_top_generic.lua", None, _DESIRE_HOOK % "push_top"),
@@ -127,6 +149,7 @@ HOOKS = [  # (file, text to put the addition in front of, or None for the end of
     ("mode_push_tower_bot_generic.lua", None, _DESIRE_HOOK % "push_bot"),
     # between waves a better player takes the nearest camp instead of walking to the next lane
     ("mode_farm_generic.lua", "if bEarlyGame and nDeaths < 5 then", "if bEarlyGame and nDeaths < 5 and not KuroCamps(bot) then", "replace"),
+    ("mode_farm_generic.lua", None, _KFARM_HOOK),
     ("mode_farm_generic.lua", "", "local okKuroC, KuroCS = pcall(require, GetScriptDirectory()..'/kuro/skill')\nlocal function KuroCamps(b) return okKuroC and KuroCS ~= nil and KuroCS.PreferCamps(b) end -- KuroLadder: camps between waves\n", "prepend"),
     ("mode_roam_generic.lua", None, _DESIRE_HOOK % "roam"),
     ("mode_ward_generic.lua", None, _DESIRE_HOOK % "ward"),

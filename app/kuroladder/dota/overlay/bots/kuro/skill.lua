@@ -28,6 +28,8 @@ local function knob(name, default)
 	return default
 end
 
+M.Knob = knob
+
 -- chance to take a last hit that is there to be taken
 function M.LastHitChance(s) return knob("lh_base", 0.40) + knob("lh_gain", 0.50) * s end
 -- chance to deny an allied creep that could be denied (real players deny 3-8 by 10 minutes at every medal)
@@ -111,10 +113,22 @@ local function track(bot)
 	local window = math.floor(t / 600)
 	if bot.kuroWindow == nil then bot.kuroWindow = window end
 	if window ~= bot.kuroWindow and window <= 3 then
-		local parts = {}
-		for n, c in pairs(bot.kuroModes) do parts[#parts + 1] = n .. "=" .. c end
-		for n, c in pairs(bot.kuroHooks or {}) do parts[#parts + 1] = "H" .. n .. "=" .. c end
-		bot:ActionImmediate_Chat("KL|" .. string.sub(bot:GetUnitName(), 15) .. "|" .. bot.kuroWindow .. "|" .. table.concat(parts, ","), true)
+		-- only the three richest on each team speak (the cores), with their five biggest shares, so it fits on screen
+		local richer = 0
+		for i = 1, 5 do
+			local mate = GetTeamMember(i)
+			if mate ~= nil and mate ~= bot and mate:GetNetWorth() > bot:GetNetWorth() then richer = richer + 1 end
+		end
+		if richer < 3 then
+			local list, total = {}, 0
+			for n, c in pairs(bot.kuroModes) do list[#list + 1] = { n, c } total = total + c end
+			table.sort(list, function(x, y) return x[2] > y[2] end)
+			local parts = {}
+			for i = 1, math.min(6, #list) do parts[#parts + 1] = list[i][1] .. math.floor(100 * list[i][2] / math.max(1, total) + 0.5) end
+			local hooks = 0
+			for _, c in pairs(bot.kuroHooks or {}) do hooks = hooks + 1 end
+			bot:ActionImmediate_Chat("KL" .. bot.kuroWindow .. " " .. string.sub(bot:GetUnitName(), 15, 20) .. " " .. table.concat(parts, " ") .. " h" .. hooks, true)
+		end
 		bot.kuroModes = {}
 		bot.kuroWindow = window
 	end
