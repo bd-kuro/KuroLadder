@@ -110,6 +110,20 @@ def main():
     # every page still builds
     st = L.state()
     assert "news" in st and "rivals" in st and "inbox_unread" in st
+
+    # a tournament trophy: the score screen says which, and it goes on the shelf
+    L.start_event("cup")
+    note = None
+    for _ in range(10):
+        L.find_match("event")
+        mid = L.process_result(L.current, dict(outcome="loss", duration=500, reason=""))
+        L.current = None
+        note = L.match(mid)["score"].get("event")
+        if note:
+            break
+    assert note and note["kind"] == "cup" and note["place"], note
+    log = L.my_profile()["trophy_log"]
+    assert log and log[0]["place"] == note["place"] and log[0]["name"] == note["name"], log
     print("test_world: all checks passed")
 
 

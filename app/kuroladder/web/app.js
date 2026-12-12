@@ -546,7 +546,7 @@ async function pageMatch(id, chkOverride) {
       <div class="panel"><h2>${esc(op.name || "Opponent")}'s build</h2>${build(op.build)}</div>
     </div>`;
   $("#again").onclick = () => { go("play"); };
-  maybePromotion(m, rt);
+  if (!maybeTrophy(m, s.event)) maybePromotion(m, rt);
   $("#showrep").onclick = () => api("show_replay", { id: m.id }).catch((e) => toast(e.message));
   $("#tg").onclick = () => { S.showGraph = !S.showGraph; pageMatch(id, chkOverride); };
   if ($("#bcsel")) $("#bcsel").onchange = async (e) => {
@@ -599,6 +599,32 @@ function maybePromotion(m, rt) {
     <button class="btn red" id="promook">Nice</button></div>`;
   $("#modal").classList.add("show");
   $("#promook").onclick = () => $("#modal").classList.remove("show");
+}
+// A trophy gets a reveal, once, right after the game that won it.
+function maybeTrophy(m, e) {
+  if (!e || !e.place || !e.kind) return false;
+  const key = "kl_trophy_" + m.id;
+  if (Date.now() / 1000 - m.ts > 900 || localStorage.getItem(key)) return false;
+  localStorage.setItem(key, "1");
+  const champ = e.place === "Champion";
+  $("#modalbox").innerHTML = `<div class="promo trophy-reveal"><div class="shine"></div><div class="promo-em">${trophyArt(e.kind, e.place, 170)}</div>
+    <div class="promo-word">${champ ? "Champion" : "Trophy earned"}</div><div class="promo-league">${esc(e.name)}</div>
+    <p class="muted">${champ ? "You won it. The trophy is on your shelf, and the champion title for this act is yours to wear." : `You finished ${esc(e.place)}. It is on your trophy shelf.`}</p>
+    <div class="row" style="justify-content:center;gap:10px"><button class="btn red" id="trook">Nice</button><button class="btn" id="troshelf">See my shelf</button></div></div>`;
+  $("#modal").classList.add("show");
+  $("#trook").onclick = () => $("#modal").classList.remove("show");
+  $("#troshelf").onclick = () => { $("#modal").classList.remove("show"); go("profile/0"); };
+  return true;
+}
+// The trophy shelf on a profile: the best trophies first, with how many and (on your own) when.
+function trophyShelf(p) {
+  const tro = p.trophies || {};
+  if (!Object.keys(tro).length) return p.is_player ? `<div class="panel mb shelf"><h2>Trophy shelf</h2><div class="empty">Empty for now. Every tournament you finish in the top 16 puts a trophy here.</div></div>` : "";
+  const items = Object.entries(tro).map(([k, v]) => { const [kind, place] = k.split(":"); return [kind, place, v]; })
+    .sort((x, y) => TROPHY_ORDER.indexOf(x[0]) - TROPHY_ORDER.indexOf(y[0]) || PLACE_ORDER.indexOf(x[1]) - PLACE_ORDER.indexOf(y[1]));
+  const last = (p.trophy_log || []).slice(0, 5).map((t) => `<div class="row spread small"><span>${esc(t.name)}: <b>${esc(t.place)}</b></span><span class="dim">${dateStr(t.ts)}</span></div>`).join("");
+  return `<div class="panel mb shelf"><h2>Trophy shelf</h2><div class="shelfrow">${items.map(([kind, place, v]) => `<div class="cab" title="${esc(TROPHY_KIND[kind] || kind)}: ${esc(place)}">${trophyArt(kind, place, 72)}<b>${esc(TROPHY_KIND[kind] || kind)}</b><span class="muted small">${esc(place)}${v > 1 ? " ×" + v : ""}</span></div>`).join("")}</div>
+    ${last ? `<h3 class="mt">Latest</h3>${last}` : ""}</div>`;
 }
 // The act that just ended, once, the first time the app opens in the new act.
 function showRecap(r) {
@@ -654,11 +680,11 @@ async function pageProfile(id, page) {
       ${p.retired ? "" : `<button class="btn mt" id="challenge">Play an unranked game against them</button>`}</div>`;
   $("#page").innerHTML = `<div class="row wrap" style="gap:22px;margin-bottom:22px">${face(p, 96)}${emblem(p.league, p.tier, 96)}
       <div><h1>${pname(p)}${p.is_player ? "" : tagHuman(p)}${p.rivalry && p.rivalry.rival ? ' <span class="badge rival">rival</span>' : ""}</h1>${wears ? `<div class="ptitle">${esc(wears)}</div>` : ""}<div class="row gap6 wrap">${regionTag(p.region)}${raceChip(p.race)}<b class="lg-${p.league}">${esc(p.league_name)}</b>${p.ranked ? `<span class="muted num">${p.mmr} MMR, rank ${p.rank} of ${p.total}</span>` : `<span class="muted">placement ${p.placements} of 5</span>`}${status}</div>
-      <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}${Object.keys(p.trophies || {}).length ? `<div class="row wrap mt8" style="gap:14px">${troBadges(p.trophies)}</div>` : ""}</div></div>
+      <div class="muted small mt8">${esc(p.background || "")}${p.activity ? ". " + esc(p.activity) : ""}${p.arc === "rising" ? ". On the rise lately" : p.arc === "falling" ? ". Has been slipping lately" : ""}${p.country ? ". " + esc(p.country) : ""}</div>${picTools}</div></div>
     <div class="tiles mb">${p.progress ? `<div class="tile"><div class="v num">${p.progress.account.level}</div><div class="k">account level</div></div>` : ""}<div class="tile"><div class="v num">${p.wins}–${p.losses}</div><div class="k">this act</div></div><div class="tile"><div class="v num">${pct(p.wins, p.losses)}</div><div class="k">act win rate</div></div>
       <div class="tile"><div class="v num">${p.career_wins}–${p.career_losses}</div><div class="k">all time</div></div><div class="tile"><div class="v num">${p.peak || "–"}</div><div class="k">peak MMR</div></div>
       <div class="tile"><div class="v num ${p.streak > 0 ? "win" : p.streak < 0 ? "loss" : ""}">${p.streak > 0 ? "W" + p.streak : p.streak < 0 ? "L" + -p.streak : "–"}</div><div class="k">streak</div></div></div>
-    ${racesPanel(p)}${progressPanels(p, cat, p.is_player)}
+    ${trophyShelf(p)}${racesPanel(p)}${progressPanels(p, cat, p.is_player)}
     <div class="grid g2"><div class="panel"><h2>MMR over time${p.is_player && p.races && p.races.length ? ` <span class="muted small">${esc(cap(p.race))}</span>` : ""}</h2>${mmrChart(p.graph, { empty: p.ranked ? "Not enough games yet." : "Hidden until placements are finished." })}</div>
       <div class="grid" style="align-content:start">${storyPanel(p)}${scout}<div class="panel"><h2>Records</h2><table><tbody>${rec(p.vs)}${rec(p.maps)}</tbody></table></div></div></div>
     <div class="panel mt" style="padding:14px 8px 6px"><h2 style="padding:0 12px">Match history <span class="muted small">${p.history_total} games</span></h2>${hist ? `<table><thead><tr><th>Result</th><th>Matchup</th><th>Map</th><th>Length</th><th></th><th class="r">MMR</th><th class="r">When</th></tr></thead><tbody>${hist}</tbody></table>` : `<div class="empty">No games played yet.</div>`}</div>

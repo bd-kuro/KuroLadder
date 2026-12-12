@@ -272,3 +272,11 @@ svg.pfp { shape-rendering: crispEdges; }
 .promo p, .promo .btn { animation: promo-fade 0.6s 0.9s both; }
 @keyframes promo-in { 0% { transform: scale(0.2) rotate(-25deg); opacity: 0; } 70% { opacity: 1; } 100% { transform: scale(1) rotate(0); opacity: 1; } }
 @keyframes promo-fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.trophy-reveal { position: relative; overflow: hidden; }
+.trophy-reveal .shine { position: absolute; left: 50%; top: 95px; width: 340px; height: 340px; margin: -170px 0 0 -170px; pointer-events: none;
+  background: conic-gradient(from 0deg, transparent 0 20deg, #ffd86b33 30deg, transparent 40deg 80deg, #ffd86b33 90deg, transparent 100deg 140deg, #ffd86b33 150deg, transparent 160deg 200deg, #ffd86b33 210deg, transparent 220deg 260deg, #ffd86b33 270deg, transparent 280deg 320deg, #ffd86b33 330deg, transparent 340deg);
+  border-radius: 50%; animation: shine-spin 9s linear infinite, promo-fade 0.8s 0.3s both; }
+.trophy-reveal .promo-em, .trophy-reveal .promo-word, .trophy-reveal .promo-league, .trophy-reveal p, .trophy-reveal .row { position: relative; }
+@keyframes shine-spin { to { transform: rotate(360deg); } }
+.shelfrow { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 10px 8px; background: linear-gradient(#0000 78%, #2a2238 78%, #1a1524); border-bottom: 3px solid #3a2f4d; }
+.cab { display: flex; flex-direction: column; align-items: center; width: 108px; text-align: center; gap: 2px; font-size: 12px; }

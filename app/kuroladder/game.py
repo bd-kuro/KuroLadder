@@ -581,7 +581,7 @@ class Ladder:
                    peak=pv.get("peak"), season_peak=pv.get("season_peak"), career_wins=pv["career"]["wins"],
                    career_losses=pv["career"]["losses"],
                    joined=self.store.get("season", ""), retired=False, background="That's you", activity="", met=0,
-                   total=len(self.sim.standings()) + 1, trophies=p.get("trophies", {}),
+                   total=len(self.sim.standings()) + 1, trophies=p.get("trophies", {}), trophy_log=p.get("trophy_log", [])[:30],
                    progress=pv.get("progress"), avatar_url=pv.get("avatar_url"), races=pv["races"])
         rows = self.store.q("SELECT id, ts, kind, opp_id, opp_name, opp_race, opp_mmr, my_race, map, outcome, delta, duration, placement "
                             "FROM matches WHERE outcome IN ('win','loss') ORDER BY ts DESC LIMIT ? OFFSET ?", (per, max(0, int(page)) * per))
@@ -1234,10 +1234,15 @@ class Ladder:
         if not st.get("awarded"):
             tro[key] = tro.get(key, 0) + 1
             st["awarded"] = True
+            # the shelf on your profile: every trophy with its event and date, newest first
+            log = p.setdefault("trophy_log", [])
+            log.insert(0, dict(kind=kind, place=place, name=e["name"], ts=time.time(), season=season_bounds(time.time())[0]))
+            del log[100:]
             if not ev.finished(st):
                 ev.progress(st, self.sim)
             self.events.save(eid, st)
-        return dict(name=e["name"], place=place, champion=(st["entrants"][st["champion"]]["name"] if st["champion"] is not None else None))
+        return dict(name=e["name"], kind=kind, place=place,
+                    champion=(st["entrants"][st["champion"]]["name"] if st["champion"] is not None else None))
 
     # ------------------------------------------------------------------ score screen
     @staticmethod
