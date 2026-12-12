@@ -67,24 +67,40 @@ local function nearestCamp(bot, range)
 	return best
 end
 
--- What to hit next. A wave, then a camp, then a wave: { kind = "lane", creeps } / { kind = "walk", loc } /
--- { kind = "camp", idx, loc } / nil.
+-- What to hit next: { kind = "lane", creeps } / { kind = "walk", loc } / { kind = "camp", idx, loc } / nil.
+-- The pattern good cores play: kill the wave, take the camp next to the lane while the next wave walks down, come back.
 local function pick(bot)
+	local t = DotaTime()
 	local towers = bot:GetNearbyTowers(1300, true)
 	local nearTower = towers ~= nil and #towers > 0
 	local creeps = (not nearTower) and bot:GetNearbyLaneCreeps(1500, true) or nil
 	if creeps ~= nil and #creeps > 0 then
-		bot.kuroWant = "lane"
+		bot.kuroLaneAt, bot.kuroCamp = t, nil
 		return { kind = "lane", creeps = creeps }
 	end
-	if bot.kuroWant == "lane" then bot.kuroWant = "camp" end           -- the wave is gone: a camp next
-	if bot.kuroWant ~= "camp" then
-		local lane, loc, d = safeLane(bot)
-		if lane ~= nil and d > 700 then return { kind = "walk", loc = loc } end
+	-- a camp already started is finished (within reason)
+	if bot.kuroCamp ~= nil and t - bot.kuroCamp.at < knob("kfarm_camp_time", 35) and cleared[bot.kuroCamp.idx] ~= math.floor(t / 60) then
+		return { kind = "camp", idx = bot.kuroCamp.idx, loc = camps[bot.kuroCamp.idx].location }
+	end
+	bot.kuroCamp = nil
+	-- just finished a wave: the camp beside the lane, if there is one
+	if bot.kuroLaneAt ~= nil and t - bot.kuroLaneAt < knob("kfarm_gap", 8) then
+		local near = nearestCamp(bot, knob("kfarm_hop", 2400))
+		if near ~= nil then
+			bot.kuroCamp = { idx = near, at = t }
+			return { kind = "camp", idx = near, loc = camps[near].location }
+		end
+	end
+	local lane, loc, d = safeLane(bot)
+	if lane ~= nil and d < knob("kfarm_back", 3200) then
+		if d > 600 then return { kind = "walk", loc = loc } end
+		return { kind = "walk", loc = loc }                               -- at the lane: wait for the wave here
 	end
 	local best = nearestCamp(bot, knob("kfarm_range", 5200))
-	if best ~= nil then return { kind = "camp", idx = best, loc = camps[best].location } end
-	local lane, loc = safeLane(bot)
+	if best ~= nil then
+		bot.kuroCamp = { idx = best, at = t }
+		return { kind = "camp", idx = best, loc = camps[best].location }
+	end
 	if lane ~= nil then return { kind = "walk", loc = loc } end
 	return nil
 end
@@ -157,7 +173,7 @@ function F.Think(bot)
 	local u = neutrals and weakest(neutrals) or nil
 	if u == nil then
 		cleared[target.idx] = math.floor(DotaTime() / 60)                    -- empty: look elsewhere until the next minute
-		bot.kuroWant = nil                                                   -- and back toward a wave
+		bot.kuroCamp = nil
 		return
 	end
 	bot:SetTarget(u)

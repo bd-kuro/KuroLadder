@@ -282,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
             return out
         if name == "dota_learn":
             return dota().learn_view()
+        if name == "sc2_orgs":
+            from .orgs import Orgs
+            return Orgs(L).view()
         if name == "sc2_social":
             if q.get("bot"):
                 return sc2_social().bot_state(int(q["bot"]))
@@ -398,6 +401,14 @@ class Handler(BaseHTTPRequestHandler):
                 return C.view()
             if what == "leave":
                 return C.leave()
+            raise ValueError("Unknown action.")
+        if name == "sc2_orgs":
+            from .orgs import Orgs
+            O = Orgs(L)
+            if b.get("what") in ("accept", "decline"):
+                return O.answer(b.get("what") == "accept")
+            if b.get("what") == "leave":
+                return O.leave()
             raise ValueError("Unknown action.")
         if name == "sc2_social":
             return sc2_social().do(b.get("what"), channel=b.get("channel"), text=b.get("text"), id=b.get("id"))

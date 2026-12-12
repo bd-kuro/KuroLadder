@@ -60,7 +60,7 @@ const pname = (r) => `${r.clan ? `<span class="clan">&lt;${esc(r.clan)}&gt;</spa
 
 /* ---------------------------------------------------------------- navigation */
 // one section per game, then the things that belong to the app as a whole
-const NAV = [["", "StarCraft II"], ["play", "Play"], ["ladder", "Ladder"], ["chat", "Chat"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["profile/0", "Profile"],
+const NAV = [["", "StarCraft II"], ["play", "Play"], ["ladder", "Ladder"], ["chat", "Chat"], ["friends", "Friends"], ["matches", "Matches"], ["stats", "Stats"], ["learn", "Learn"], ["events", "Tournaments"], ["orgs", "Orgs"], ["profile/0", "Profile"],
   ["", "Dota 2"], ["dota", "Play"], ["dladder", "Ladder"], ["dchat", "Chat"], ["dfriends", "Friends"], ["dteams", "Teams"], ["dmatches", "Matches"], ["dstats", "Stats"], ["dlearn", "Learn"], ["dcups", "Tournaments"], ["dprofile", "Profile"],
   ["", "KuroLadder"], ["inbox", "Inbox"], ["settings", "Settings"]];
 const NAV_ALSO = { match: "matches", event: "events", dmatch: "dmatches", dbot: "dladder", bfriends: "chat", dteam: "dteams" };      // pages that light up another entry
@@ -90,7 +90,7 @@ async function render() {
     if (!S.state) await refreshState();
     drawRail();
     if (!S.state.player.onboarded) showOnboarding();
-    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, dchat: pageDotaChat, dfriends: pageDotaFriends, dcups: pageDotaCups, dteams: pageDotaTeams, dteam: pageDotaTeam, dlearn: pageDotaLearn, chat: pageSc2Chat, bfriends: pageSc2BotFriends, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
+    const fn = { friends: pageFriends, play: pagePlay, ladder: pageLadder, matches: pageMatches, match: pageMatch, stats: pageStats, learn: pageLearn, dota: pageDota, dmatch: pageDotaMatch, dladder: pageDotaLadder, dmatches: pageDotaMatches, dstats: pageDotaStats, dprofile: pageDotaProfile, dbot: pageDotaBot, dchat: pageDotaChat, dfriends: pageDotaFriends, dcups: pageDotaCups, dteams: pageDotaTeams, dteam: pageDotaTeam, dlearn: pageDotaLearn, orgs: pageSc2Orgs, chat: pageSc2Chat, bfriends: pageSc2BotFriends, events: pageEvents, event: pageEvent, profile: pageProfile, settings: pageSettings, inbox: pageInbox }[name] || pagePlay;
     await fn(arg);
     if (S.state && S.state.recap && !S.recapShown) showRecap(S.state.recap);
     else maybeTurnedPro();
@@ -1386,4 +1386,21 @@ async function pageDotaTeam(id) {
   $("#page").innerHTML = `<div class="row mb"><button class="btn" onclick="go('dteams')">All teams</button></div><div class="grid g2"><div class="panel red cut"><div class="small muted">${esc(t.tier_name)}${t.org ? " · " + esc(t.org) : ""}</div><h1 style="margin:2px 0 6px">${esc(t.name)} <span class="small muted">${esc(t.tag)}</span></h1>
       <div class="tiles"><div class="tile"><div class="v num">${t.rating}</div><div class="k">team rating</div></div><div class="tile"><div class="v num">${t.wins}–${t.losses}</div><div class="k">record</div></div>${t.tier === "open" ? "" : `<div class="tile"><div class="v num">${t.pts}</div><div class="k">league points</div></div>`}</div>
       <table class="mt"><tbody>${teamRoster(t)}</tbody></table></div><div class="panel"><h2>Recent matches</h2>${teamRecent(t)}</div></div>`;
+}
+
+/* ---------------------------------------------------------------- StarCraft II organizations */
+async function pageSc2Orgs() {
+  const v = await api("sc2_orgs");
+  const act = (what) => async () => { try { await api("sc2_orgs", { what }); pageSc2Orgs(); } catch (e) { toast(e.message); } };
+  const who = (w) => (w.me ? `<b style="color:var(--red2)">${esc(w.name)}</b> <span class="badge red">you</span>` : `<a href="#/profile/${w.id}"><b>${esc(w.name)}</b></a> <span class="small muted">${esc(w.league)}</span>`);
+  const offer = v.offer ? `<div class="banner violet"><span><b>${v.offer.tier === "t1" ? "Call-up" : "Trial offer"}:</b> ${esc(v.offer.text)}</span><button class="btn red" id="oyes">Accept</button><button class="btn ghost" id="ono">Decline</button></div>` : "";
+  const mine = v.me ? `<div class="panel red cut mb"><div class="small muted">Your contract</div><h1 style="margin:2px 0 6px">${esc(v.me.org)} <span class="small muted">${esc(v.me.tag)}</span></h1>
+      <div class="muted">${v.me.tier === "t1" ? "Main roster, Pro League" : "Academy, Challengers"} since ${dateStr(v.me.since)}.</div><div class="row mt"><button class="btn ghost" id="oleave">Leave the org</button></div></div>`
+    : `<div class="panel mb"><h2>No contract</h2><p class="muted" style="margin:0">${v.tier === "t2" ? "Challengers is open to you, so the academies are watching. An offer comes to your inbox and shows up here." : v.tier === "t1" ? "You're a pro. A main roster will call." : "Orgs scout the Challengers circuit. Reach Diamond in an act to open Challengers and an academy will get in touch."}</p></div>`;
+  $("#page").innerHTML = `<h1>Organizations</h1><p class="sub">Eight orgs sign the circuit's players: two pros on the main roster, two Challengers in the academy. ${v.circuit_started ? "" : "The pro circuit hasn't started yet, so for now they hold the top of the ladder. "}A contract is a tag and a team; it never changes a rating.</p>
+    ${offer}${mine}<div class="grid g2">${v.orgs.map((o) => `<div class="panel"><h2>${esc(o.name)} <span class="small muted">${esc(o.tag)}</span></h2>
+      <div class="small muted">Main roster</div><div class="mb">${o.main.map(who).join("<br>") || `<span class="muted">open seats</span>`}</div>
+      <div class="small muted">Academy</div><div>${o.academy.map(who).join("<br>") || `<span class="muted">open seats</span>`}</div></div>`).join("")}</div>`;
+  if ($("#oyes")) $("#oyes").onclick = act("accept"); if ($("#ono")) $("#ono").onclick = act("decline");
+  if ($("#oleave")) $("#oleave").onclick = () => { if (confirm("Leave " + v.me.org + "?")) act("leave")(); };
 }
