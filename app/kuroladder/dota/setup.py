@@ -154,6 +154,9 @@ HOOKS = [  # (file, text to put the addition in front of, or None for the end of
     ("mode_roam_generic.lua", None, _DESIRE_HOOK % "roam"),
     ("mode_ward_generic.lua", None, _DESIRE_HOOK % "ward"),
     ("mode_team_roam_generic.lua", "X.GetDesire = GetDesire", _DESIRE_HOOK % "fight"),
+    # a weaker player misses last hits: the timed last hit is skipped for a creep that fails its roll
+    ("mode_team_roam_generic.lua", "hTargetCreep = X.GetLastHitCreep()", "hTargetCreep = KuroLastHit(X.GetLastHitCreep())", "replace"),
+    ("mode_team_roam_generic.lua", "", "local okKuroL, KuroLS = pcall(require, GetScriptDirectory()..'/kuro/skill')\nlocal function KuroLastHit(c) if okKuroL and KuroLS ~= nil and c ~= nil then return KuroLS.TakeLastHit(GetBot(), c) end return c end -- KuroLadder: missed last hits\n", "prepend"),
     ("ability_item_usage_generic.lua", "X.AbilityLevelUpThink = AbilityLevelUpThink", _ABILITY_HOOK),
     (os.path.join("FunLib", "jmz_func.lua"), "return J", _LANING_HOOK),
 ]

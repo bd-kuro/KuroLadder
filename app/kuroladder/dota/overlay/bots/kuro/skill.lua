@@ -31,7 +31,18 @@ end
 M.Knob = knob
 
 -- chance to take a last hit that is there to be taken
-function M.LastHitChance(s) return knob("lh_base", 0.40) + knob("lh_gain", 0.50) * s end
+function M.LastHitChance(s) return math.min(1, knob("lh_base", 0.45) + knob("lh_gain", 0.9) * s) end
+-- One roll per creep: on a miss this bot does not get its timed hit on that creep (it may still die to a stray attack).
+function M.TakeLastHit(bot, creep)
+	local s = M.Skill(bot)
+	if s == nil then return creep end
+	if creep.kuroRolledLH == nil then
+		creep.kuroRolledLH = true
+		if RandomFloat(0, 1) > M.LastHitChance(s) then creep.kuroSkipLH = true end
+	end
+	if creep.kuroSkipLH then return nil end
+	return creep
+end
 -- chance to deny an allied creep that could be denied (real players deny 3-8 by 10 minutes at every medal)
 function M.DenyChance(s) return knob("deny_base", 0.35) + knob("deny_gain", 0.25) * s end
 -- from this skill (0..1) up, a bot holds its attack until a creep can be killed, instead of hitting it early
