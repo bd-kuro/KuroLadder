@@ -14,7 +14,8 @@ from . import replay as replay_mod
 from . import learn, roster, winutil
 from .core import (START_MMR, GM_SIZE, is_gm, lines_from, set_lines, sr_offset, lines as league_lines, REGIONS, region_of_tz, K_BASE, LEAGUE_NAMES, LEAGUES, MAP_NAMES, MAPS, PLACEMENTS, RACE_LETTER, VERSION, Store,
                    app_root, clamp, data_dir, expected, fmt_time, human_delta, k_factor, league_label, league_of, provisional_k,
-                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act, progress_view)
+                   rating_delta, season_bounds, season_name, strength, BOT_MMR_MAX, SOFT_PULL, hard_act, progress_view,
+                   RACE_KEYS, career, ensure_races, set_active_race, sync_active)
 from .sim import Sim
 
 DEFAULT_SETTINGS = dict(fullscreen=True, keep_open=True, mute_bot=True, discord=True, sc2_path="",
@@ -180,11 +181,21 @@ class Ladder:
         if not p:
             p = dict(name="Player", race="terran", mmr=2700.0, ranked=False, placements_left=PLACEMENTS, wins=0, losses=0,
                      s_wins=0, s_losses=0, streak=0, best_streak=0, peak=0.0, season_peak=0.0, onboarded=False,
-                     created=time.time(), last_opps=[], trophies={})
-        return p
+                     created=time.time(), last_opps=[], trophies={}, races={})
+        return ensure_races(p)
 
     def save_player(self, p):
-        self.store.set("player", p)
+        self.store.set("player", sync_active(p))
+
+    def start_mmr(self):
+        """Where a race's rating starts the first time it is played."""
+        return float(START_MMR)
+
+    def set_race(self, p, race):
+        """Play as `race` from now on: its own rating comes to the front."""
+        if race in RACE_KEYS and race != p.get("race"):
+            set_active_race(p, race, self.start_mmr())
+        return p
 
     def settings(self):
         s = dict(DEFAULT_SETTINGS)
@@ -217,10 +228,16 @@ class Ladder:
                 p["region"] = region
             name = re.sub(r"[^\w\- ]", "", str(name or "")).strip()[:16] or "Player"
             p["name"] = name
-            p["race"] = race if race in ("terran", "zerg", "protoss", "random") else "terran"
+            race = race if race in RACE_KEYS else "terran"
             if not p.get("onboarded"):
+                p["race"] = race
+                p["races"] = {}
                 p["mmr"] = float(START_MMR)        # everyone starts level; nobody picks a league
                 p["start_league"] = "unsure"
+                p.pop("legacy_race", None)
+                ensure_races(p)
+            else:
+                self.set_race(p, race)
             p["onboarded"] = True
             self.save_player(p)
             return p
@@ -234,10 +251,40 @@ class Ladder:
                 name = re.sub(r"[^\w\- ]", "", str(name)).strip()[:16]
                 if name:
                     p["name"] = name
-            if race in ("terran", "zerg", "protoss", "random"):
-                p["race"] = race
+            self.set_race(p, race)
             self.save_player(p)
             return p
+
+    def player_entries(self, p=None):
+        """The player's ladder rows: one for each race they are ranked with (the active race's even when
+        it is still in placements, so it can be shown as unranked)."""
+        p = sync_active(p or self.player())
+        out = [self.player_entry(p)]
+        for race, e in p["races"].items():
+            if race != p["race"] and e.get("ranked"):
+                out.append(self.player_entry(dict(p, race=race, **e)))
+        return out
+
+    def races_view(self, p=None):
+        """Every race the player has a rating for, in the order Terran, Zerg, Protoss, Random."""
+        p = sync_active(p or self.player())
+        out = []
+        for race in RACE_KEYS:
+            e = p["races"].get(race)
+            if not e:
+                out.append(dict(race=race, played=False, active=race == p["race"], ranked=False))
+                continue
+            row = dict(race=race, played=bool(e.get("wins", 0) + e.get("losses", 0)), active=race == p["race"],
+                       ranked=bool(e.get("ranked")), placements_left=e.get("placements_left", PLACEMENTS),
+                       wins=e.get("wins", 0), losses=e.get("losses", 0), s_wins=e.get("s_wins", 0), s_losses=e.get("s_losses", 0),
+                       streak=e.get("streak", 0))
+            if e.get("ranked"):
+                rank = self.sim.rank_of(e["mmr"])
+                gm = is_gm(rank)
+                row.update(mmr=round(e["mmr"]), peak=round(e.get("peak") or e["mmr"]), rank=rank, league=league_of(e["mmr"], gm)[0],
+                           tier=league_of(e["mmr"], gm)[1], league_name=league_label(e["mmr"], gm))
+            out.append(row)
+        return out
 
     def player_entry(self, p=None):
         """The player as a ladder row."""
@@ -253,7 +300,8 @@ class Ladder:
                    placements_left=p.get("placements_left", 0), placements_total=PLACEMENTS,
                    wins=p["wins"], losses=p["losses"], s_wins=p["s_wins"], s_losses=p["s_losses"],
                    streak=p["streak"], best_streak=p.get("best_streak", 0), trophies=p.get("trophies", {}),
-                   progress=progress_view(p.get("prog")) if self.online else None, avatar_url=self.avatar_url(None, p.get("avatar")))
+                   progress=progress_view(p.get("prog")) if self.online else None, avatar_url=self.avatar_url(None, p.get("avatar")),
+                   races=self.races_view(p), career=career(p))
         if p.get("ranked"):
             rank = self.sim.rank_of(p["mmr"])
             cut = self.sim.gm_cut()
@@ -345,15 +393,19 @@ class Ladder:
             if old_key:
                 self.store.set("season_no", int(self.store.get("season_no", 0) or 0) + 1)
             self.sim.season_reset(new_key, ts, churn=bool(old_key))
-            if old_key:
-                # new act: a quarter of the way back to the start; new episode: all the way back
-                pull = 1.0 if hard_act(self.store.get("season_no", 0)) else SOFT_PULL
-                p["mmr"] = p["mmr"] + (START_MMR - p["mmr"]) * pull
-                p["streak"] = 0
-            p["s_wins"] = p["s_losses"] = 0
-            p["ranked"] = False
-            p["placements_left"] = PLACEMENTS
-            p["season_peak"] = p["mmr"]
+            sync_active(p)
+            pull = 1.0 if hard_act(self.store.get("season_no", 0)) else SOFT_PULL
+            for e in p["races"].values():          # every race's rating resets the same way
+                if old_key:
+                    # new act: a quarter of the way back to the start; new episode: all the way back
+                    e["mmr"] = e["mmr"] + (START_MMR - e["mmr"]) * pull
+                    e["streak"] = 0
+                e["s_wins"] = e["s_losses"] = 0
+                e["ranked"] = False
+                e["placements_left"] = PLACEMENTS
+                e["season_peak"] = e["mmr"]
+            for k, v in p["races"][p["race"]].items():
+                p[k] = v
             self.save_player(p)
             self.store.set("season", new_key)
 
@@ -388,7 +440,7 @@ class Ladder:
     def ladder_view(self, league="", q="", page=0, per=50, around=False, region=""):
         with self.lock:
             p = self.player()
-            rows = self.sim.standings(self.player_entry(p))
+            rows = self.sim.standings(self.player_entries(p))
             ranked = [self.row(b, i + 1) for i, b in enumerate(rows)]
             counts = {}
             for r in ranked:
@@ -523,10 +575,11 @@ class Ladder:
                    rank=pv.get("rank"), mmr=pv.get("mmr"), league=pv.get("league", "unranked"), tier=pv.get("tier", 0),
                    league_name=pv.get("league_name", "Unranked"), placements=PLACEMENTS - p.get("placements_left", PLACEMENTS),
                    wins=p["s_wins"], losses=p["s_losses"], streak=p["streak"], online=True, in_game=False,
-                   peak=pv.get("peak"), season_peak=pv.get("season_peak"), career_wins=p["wins"], career_losses=p["losses"],
+                   peak=pv.get("peak"), season_peak=pv.get("season_peak"), career_wins=pv["career"]["wins"],
+                   career_losses=pv["career"]["losses"],
                    joined=self.store.get("season", ""), retired=False, background="That's you", activity="", met=0,
                    total=len(self.sim.standings()) + 1, trophies=p.get("trophies", {}),
-                   progress=pv.get("progress"), avatar_url=pv.get("avatar_url"))
+                   progress=pv.get("progress"), avatar_url=pv.get("avatar_url"), races=pv["races"])
         rows = self.store.q("SELECT id, ts, kind, opp_id, opp_name, opp_race, opp_mmr, my_race, map, outcome, delta, duration, placement "
                             "FROM matches WHERE outcome IN ('win','loss') ORDER BY ts DESC LIMIT ? OFFSET ?", (per, max(0, int(page)) * per))
         out["history"] = [dict(ts=m["ts"], opp=m["opp_name"], opp_id=m["opp_id"], opp_race=m["opp_race"], my_race=m["my_race"],
@@ -677,7 +730,11 @@ class Ladder:
             if not p.get("onboarded"):
                 raise ValueError("Set up your profile first.")
             opts = opts or {}
-            race = race if race in ("terran", "zerg", "protoss", "random") else p["race"]
+            race = race if race in RACE_KEYS else p["race"]
+            if race != p["race"]:
+                # the race you queue as is the rating the game counts for: it becomes your active race
+                self.set_race(p, race)
+                self.save_player(p)
             s = self.settings()
             maps = self.map_pool(s)
             event_id = None
@@ -993,6 +1050,8 @@ class Ladder:
         """Record a finished game: rating, records, tournament progress, score screen."""
         with self.lock:
             p = self.player()
+            if c.get("race") in RACE_KEYS and c["race"] != p["race"]:
+                self.set_race(p, c["race"])          # the race was changed during the game: it still counts for the race queued
             b = self.sim.bots.get(c["bot_id"])
             outcome = res.get("outcome", "void")
             mode = c["mode"]
@@ -1047,10 +1106,10 @@ class Ladder:
                 pass
             mid = self.store.run(
                 "INSERT INTO matches (ts,season,kind,event_id,opp_id,opp_name,opp_race,opp_mmr,opp_style,my_race,map,outcome,reason,"
-                "mmr_before,mmr_after,delta,placement,duration,replay,stats) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "mmr_before,mmr_after,delta,placement,duration,replay,stats,rated_race) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (now, season_bounds(now)[0], mode, c.get("event_id"), c["bot_id"], c["card"]["name"], c["bot_race"],
                  c["card"].get("real_mmr") or c["card"]["mmr"], b["style"] if b else "", my_race, c["map"], outcome, res.get("reason", ""),
-                 before, p["mmr"], delta, placement, int(res.get("duration", 0)), replay, json.dumps(score)))
+                 before, p["mmr"], delta, placement, int(res.get("duration", 0)), replay, json.dumps(score), p["race"]))
             return mid
 
     def rate_ranked(self, c, res, p, b, won, my_race, now, before, score):
@@ -1058,7 +1117,7 @@ class Ladder:
         of the same game. Returns (my MMR change, 1 if it was a placement game)."""
         placement = 1 if p.get("placements_left", 0) > 0 else 0
         delta = human_delta(p["mmr"], self.est(b), won, p["s_wins"] + p["s_losses"], self.sim.season_no, bool(placement),
-                            int(p.get("streak") or 0))
+                            int(p.get("streak") or 0), fresh=not (p.get("peak") or 0) > 0)
         p["mmr"] = max(800.0, p["mmr"] + delta)
         # the bot's side of the same game: rating, record, practice, and its match history
         b_before = b["mmr"]
@@ -1383,9 +1442,12 @@ class Ladder:
         return winutil.open_folder(folder, r["replay"] if r and r["replay"] else "")
 
     def stats(self):
-        rows = self.store.q("SELECT id, ts, kind, opp_race, my_race, map, outcome, mmr_after, delta, duration, placement, stats, season "
-                            "FROM matches WHERE outcome IN ('win','loss') ORDER BY ts ASC")
+        rows = self.store.q("SELECT id, ts, kind, opp_race, my_race, map, outcome, mmr_after, delta, duration, placement, stats, season, "
+                            "rated_race FROM matches WHERE outcome IN ('win','loss') ORDER BY ts ASC")
         p = self.player()
+        legacy = p.get("legacy_race") or p["race"]
+        for g in rows:
+            g["rated_race"] = g.get("rated_race") or legacy        # games from before 1.7.0 counted for the old single rating
 
         def agg(games):
             n = len(games)
@@ -1410,7 +1472,7 @@ class Ladder:
         def split(games, key, values):
             return {v: agg([g for g in games if g[key] == v]) for v in values}
 
-        ranked = [g for g in rows if g["kind"] == "ranked" or (g["kind"] == "friend" and g["delta"])]
+        ranked = [g for g in rows if (g["kind"] == "ranked" or (g["kind"] == "friend" and g["delta"])) and g["rated_race"] == p["race"]]
         # the game that finishes placements is the first point of that season's graph
         seen = {}
         for g in ranked:
@@ -1431,7 +1493,7 @@ class Ladder:
             by_race_recent=split(rows[-30:], "opp_race", ["terran", "zerg", "protoss"]),
             by_map={MAP_NAMES.get(m, m): a for m, a in split(rows, "map", sorted({g["map"] for g in rows})).items()},
             by_kind=split(rows, "kind", ["ranked", "unranked", "event", "friend"]),
-            graph=graph, best_streak=p.get("best_streak", 0), worst_streak=streak_best_l,
+            graph=graph, graph_race=p["race"], best_streak=career(p)["best_streak"], worst_streak=streak_best_l,
             peak=round(p.get("peak", 0)) if p.get("ranked") or p.get("peak") else None,
             seasons=[json.loads(r["summary"]) for r in self.store.q("SELECT summary FROM seasons ORDER BY key DESC")],
             trophies=p.get("trophies", {}),

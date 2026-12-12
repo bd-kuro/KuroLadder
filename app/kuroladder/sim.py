@@ -110,18 +110,7 @@ class Sim:
         """Everyone who has finished placements, best first. The player (id 0) is slotted in if ranked."""
         if self._rank_cache is None:
             self._rank_cache = sorted((b for b in self.bots.values() if self.is_ranked(b)), key=lambda b: -b["mmr"])
-        rows = self._rank_cache
-        if player and player.get("ranked"):
-            out, placed = [], False
-            for b in rows:
-                if not placed and player["mmr"] >= b["mmr"]:
-                    out.append(player)
-                    placed = True
-                out.append(b)
-            if not placed:
-                out.append(player)
-            return out
-        return list(rows)
+        return core.merge_players(self._rank_cache, player)
 
     def unranked(self):
         return [b for b in self.bots.values() if not self.is_ranked(b)]
