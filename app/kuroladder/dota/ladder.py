@@ -76,7 +76,9 @@ def expected(a, b):
 
 def lobby_difficulty(mmr):
     """Valve's bot difficulty to pick in the lobby for these opponents. Never Unfair (it gives bots bonus gold and XP)."""
-    return "Easy" if mmr < 1540 else "Medium" if mmr < 3080 else "Hard"
+    # First real game (11 Dec): on Easy, enemy cores had 2-16 last hits at 10 minutes, far below real Heralds.
+    # Hard cores had 21-36 (Herald to low Archon). So Easy only for the very bottom, Hard from Crusader up.
+    return "Easy" if mmr < 300 else "Medium" if mmr < 1540 else "Hard"
 
 
 class DotaLadder:
