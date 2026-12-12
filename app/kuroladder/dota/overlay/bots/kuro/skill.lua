@@ -81,11 +81,48 @@ local function objective(kind, bot, d, s)
 	if lane == nil or DotaTime() < 60 * knob("objective_from", 10) or not bot:IsAlive() then return d end
 	if bot:GetHealth() < 0.5 * bot:GetMaxHealth() then return d end
 	local lead = aliveCount(bot:GetTeam()) - aliveCount(GetOpposingTeam())
-	if lead < knob("objective_lead", 2) then return d end
+	-- Late on, nobody waits for a pick-off any more: first any lead will do, then being level, so games end when
+	-- real ones do (about 33 minutes at the top of the ladder, about 40 at the bottom).
+	local t, need = DotaTime() / 60, knob("objective_lead", 2)
+	local late = knob("late_lo", 31) + (knob("late_hi", 26) - knob("late_lo", 31)) * s
+	if t > late then need = 1 end
+	if t > late + knob("late_all", 7) then need = 0 end
+	if lead < need then return d end
 	if bot.laneToPush ~= nil and bot.laneToPush ~= lane then return d end
-	local want = slope("objective", 0.45, 0.86, s)
+	if bot.laneToPush == nil and lead < 2 and lane ~= LANE_MID then return d end      -- no agreed lane: go mid together
+	local want = slope("objective", 0.55, 0.86, s)
+	if t > late then want = math.max(want, knob("late_want", 0.7)) end
 	if want > d then
 		M.Call(bot, "push " .. LANE_WORD[kind] .. ", " .. (5 - aliveCount(GetOpposingTeam())) .. " of them are dead", GetLaneFrontLocation(bot:GetTeam(), lane, 0))
+		return want
+	end
+	return d
+end
+
+-- Split push: with the teams even, a better offlaner (and at the top, the carry) takes a stretch to push the side
+-- lane nearest to them, so the other team has to send someone. Comes in minute-long stretches, never into heroes.
+local function split(kind, bot, d, s)
+	local lane = PUSH_LANE[kind]
+	if lane == nil or lane == LANE_MID or not bot:IsAlive() then return d end
+	local t = DotaTime()
+	if t < 60 * knob("split_from", 15) then return d end
+	local pos = bot.assignedRole or 1
+	if not (pos == 3 or (pos == 1 and s >= knob("split_carry_from", 0.6))) then return d end
+	local share = (s - knob("split_skill", 0.3)) * knob("split_share", 0.7)
+	if share <= 0 then return d end
+	local minute = math.floor(t / 60)
+	if ((minute * 6007 + bot:GetPlayerID() * 7919 + 3) % 100) / 100 >= share then return d end
+	if math.abs(aliveCount(bot:GetTeam()) - aliveCount(GetOpposingTeam())) > 1 then return d end
+	if bot:GetHealth() < 0.6 * bot:GetMaxHealth() then return d end
+	if GetLaneFrontAmount(bot:GetTeam(), lane, false) > knob("split_depth", 0.75) then return d end
+	local foes = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
+	if foes ~= nil and #foes > 0 then return d end
+	local other = lane == LANE_TOP and LANE_BOT or LANE_TOP
+	local here = GetUnitToLocationDistance(bot, GetLaneFrontLocation(bot:GetTeam(), lane, 0))
+	if GetUnitToLocationDistance(bot, GetLaneFrontLocation(bot:GetTeam(), other, 0)) < here then return d end
+	local want = slope("split", 0.5, 0.72, s)
+	if want > d then
+		M.Call(bot, "pushing " .. LANE_WORD[kind] .. ", keep them busy", GetLaneFrontLocation(bot:GetTeam(), lane, 0))
 		return want
 	end
 	return d
@@ -161,8 +198,12 @@ function M.Desire(kind, bot, d)
 	local def = DESIRE[base]
 	if def == nil then return d end
 	if d > 0 then d = math.min(0.89, d * slope(base, def[1], def[2], s)) end
-	if PUSH_LANE[kind] and knob("objectives", 0) == 1 then
+	if PUSH_LANE[kind] and knob("objectives", 1) == 1 then
 		local ok, v = pcall(objective, kind, bot, d, s)
+		if ok and type(v) == "number" then d = v end
+	end
+	if PUSH_LANE[kind] and knob("split", 0) == 1 then
+		local ok, v = pcall(split, kind, bot, d, s)
 		if ok and type(v) == "number" then d = v end
 	end
 	return d
