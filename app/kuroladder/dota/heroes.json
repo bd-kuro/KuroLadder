@@ -1,0 +1,1272 @@
+{
+"npc_dota_hero_abaddon": {
+"pos": [
+25,
+5,
+30,
+20,
+50
+],
+"weak": false
+},
+"npc_dota_hero_abyssal_underlord": {
+"pos": [
+5,
+20,
+80,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_alchemist": {
+"pos": [
+50,
+30,
+15,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_ancient_apparition": {
+"pos": [
+5,
+25,
+10,
+30,
+50
+],
+"weak": true
+},
+"npc_dota_hero_antimage": {
+"pos": [
+90,
+5,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_arc_warden": {
+"pos": [
+30,
+60,
+5,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_axe": {
+"pos": [
+30,
+5,
+80,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_bane": {
+"pos": [
+0,
+20,
+10,
+30,
+40
+],
+"weak": false
+},
+"npc_dota_hero_batrider": {
+"pos": [
+5,
+60,
+30,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_beastmaster": {
+"pos": [
+5,
+35,
+65,
+35,
+0
+],
+"weak": false
+},
+"npc_dota_hero_bloodseeker": {
+"pos": [
+45,
+40,
+35,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_bounty_hunter": {
+"pos": [
+0,
+45,
+30,
+50,
+35
+],
+"weak": false
+},
+"npc_dota_hero_brewmaster": {
+"pos": [
+5,
+15,
+85,
+5,
+0
+],
+"weak": true
+},
+"npc_dota_hero_bristleback": {
+"pos": [
+30,
+40,
+60,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_broodmother": {
+"pos": [
+15,
+60,
+30,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_centaur": {
+"pos": [
+5,
+5,
+85,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_chaos_knight": {
+"pos": [
+55,
+40,
+25,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_chen": {
+"pos": [
+0,
+5,
+10,
+15,
+20
+],
+"weak": true
+},
+"npc_dota_hero_clinkz": {
+"pos": [
+40,
+45,
+5,
+10,
+0
+],
+"weak": false
+},
+"npc_dota_hero_crystal_maiden": {
+"pos": [
+0,
+5,
+10,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_dark_seer": {
+"pos": [
+5,
+5,
+80,
+10,
+0
+],
+"weak": false
+},
+"npc_dota_hero_dark_willow": {
+"pos": [
+0,
+20,
+10,
+30,
+25
+],
+"weak": true
+},
+"npc_dota_hero_dawnbreaker": {
+"pos": [
+5,
+20,
+75,
+10,
+0
+],
+"weak": false
+},
+"npc_dota_hero_dazzle": {
+"pos": [
+0,
+45,
+10,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_death_prophet": {
+"pos": [
+5,
+60,
+40,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_disruptor": {
+"pos": [
+0,
+5,
+10,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_doom_bringer": {
+"pos": [
+15,
+25,
+85,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_dragon_knight": {
+"pos": [
+55,
+70,
+35,
+10,
+0
+],
+"weak": false
+},
+"npc_dota_hero_drow_ranger": {
+"pos": [
+70,
+35,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_earth_spirit": {
+"pos": [
+0,
+5,
+30,
+70,
+15
+],
+"weak": false
+},
+"npc_dota_hero_earthshaker": {
+"pos": [
+0,
+5,
+35,
+70,
+15
+],
+"weak": false
+},
+"npc_dota_hero_elder_titan": {
+"pos": [
+0,
+5,
+20,
+30,
+15
+],
+"weak": false
+},
+"npc_dota_hero_ember_spirit": {
+"pos": [
+15,
+70,
+15,
+0,
+0
+],
+"weak": true
+},
+"npc_dota_hero_enchantress": {
+"pos": [
+0,
+5,
+20,
+35,
+50
+],
+"weak": false
+},
+"npc_dota_hero_enigma": {
+"pos": [
+0,
+35,
+65,
+30,
+0
+],
+"weak": false
+},
+"npc_dota_hero_faceless_void": {
+"pos": [
+60,
+0,
+25,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_furion": {
+"pos": [
+75,
+25,
+80,
+60,
+0
+],
+"weak": false
+},
+"npc_dota_hero_grimstroke": {
+"pos": [
+0,
+5,
+10,
+35,
+50
+],
+"weak": false
+},
+"npc_dota_hero_gyrocopter": {
+"pos": [
+60,
+5,
+25,
+20,
+10
+],
+"weak": false
+},
+"npc_dota_hero_hoodwink": {
+"pos": [
+0,
+5,
+10,
+25,
+20
+],
+"weak": true
+},
+"npc_dota_hero_huskar": {
+"pos": [
+35,
+50,
+35,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_invoker": {
+"pos": [
+30,
+70,
+10,
+30,
+0
+],
+"weak": false
+},
+"npc_dota_hero_jakiro": {
+"pos": [
+0,
+35,
+30,
+60,
+65
+],
+"weak": false
+},
+"npc_dota_hero_juggernaut": {
+"pos": [
+80,
+15,
+15,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_keeper_of_the_light": {
+"pos": [
+0,
+15,
+10,
+25,
+25
+],
+"weak": false
+},
+"npc_dota_hero_kunkka": {
+"pos": [
+35,
+85,
+35,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_legion_commander": {
+"pos": [
+5,
+35,
+65,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_leshrac": {
+"pos": [
+15,
+30,
+25,
+25,
+20
+],
+"weak": false
+},
+"npc_dota_hero_lich": {
+"pos": [
+10,
+35,
+20,
+80,
+80
+],
+"weak": false
+},
+"npc_dota_hero_life_stealer": {
+"pos": [
+20,
+0,
+20,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_lina": {
+"pos": [
+75,
+70,
+5,
+66,
+30
+],
+"weak": false
+},
+"npc_dota_hero_lion": {
+"pos": [
+30,
+45,
+10,
+30,
+45
+],
+"weak": false
+},
+"npc_dota_hero_lone_druid": {
+"pos": [
+20,
+25,
+15,
+0,
+0
+],
+"weak": true
+},
+"npc_dota_hero_luna": {
+"pos": [
+70,
+5,
+15,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_lycan": {
+"pos": [
+45,
+45,
+45,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_magnataur": {
+"pos": [
+5,
+15,
+85,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_marci": {
+"pos": [
+0,
+5,
+20,
+20,
+15
+],
+"weak": true
+},
+"npc_dota_hero_mars": {
+"pos": [
+5,
+55,
+55,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_medusa": {
+"pos": [
+50,
+65,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_meepo": {
+"pos": [
+20,
+20,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_mirana": {
+"pos": [
+10,
+65,
+10,
+65,
+20
+],
+"weak": false
+},
+"npc_dota_hero_monkey_king": {
+"pos": [
+50,
+35,
+45,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_morphling": {
+"pos": [
+20,
+15,
+5,
+0,
+0
+],
+"weak": true
+},
+"npc_dota_hero_muerta": {
+"pos": [
+35,
+5,
+5,
+15,
+5
+],
+"weak": false
+},
+"npc_dota_hero_naga_siren": {
+"pos": [
+45,
+25,
+20,
+10,
+0
+],
+"weak": false
+},
+"npc_dota_hero_necrolyte": {
+"pos": [
+5,
+60,
+30,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_nevermore": {
+"pos": [
+45,
+80,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_night_stalker": {
+"pos": [
+25,
+35,
+55,
+25,
+0
+],
+"weak": false
+},
+"npc_dota_hero_nyx_assassin": {
+"pos": [
+0,
+5,
+40,
+65,
+20
+],
+"weak": false
+},
+"npc_dota_hero_ringmaster": {
+"pos": [
+5,
+20,
+5,
+50,
+20
+],
+"weak": false
+},
+"npc_dota_hero_obsidian_destroyer": {
+"pos": [
+5,
+90,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_ogre_magi": {
+"pos": [
+20,
+55,
+40,
+40,
+45
+],
+"weak": false
+},
+"npc_dota_hero_omniknight": {
+"pos": [
+40,
+5,
+50,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_oracle": {
+"pos": [
+0,
+35,
+10,
+30,
+45
+],
+"weak": false
+},
+"npc_dota_hero_pangolier": {
+"pos": [
+5,
+25,
+15,
+5,
+0
+],
+"weak": true
+},
+"npc_dota_hero_phantom_assassin": {
+"pos": [
+70,
+25,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_phantom_lancer": {
+"pos": [
+50,
+45,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_phoenix": {
+"pos": [
+0,
+35,
+30,
+65,
+20
+],
+"weak": false
+},
+"npc_dota_hero_primal_beast": {
+"pos": [
+5,
+5,
+25,
+5,
+0
+],
+"weak": true
+},
+"npc_dota_hero_puck": {
+"pos": [
+5,
+70,
+25,
+10,
+10
+],
+"weak": true
+},
+"npc_dota_hero_pudge": {
+"pos": [
+5,
+35,
+50,
+25,
+5
+],
+"weak": false
+},
+"npc_dota_hero_pugna": {
+"pos": [
+0,
+35,
+20,
+65,
+20
+],
+"weak": false
+},
+"npc_dota_hero_queenofpain": {
+"pos": [
+25,
+50,
+25,
+20,
+0
+],
+"weak": false
+},
+"npc_dota_hero_rattletrap": {
+"pos": [
+5,
+5,
+55,
+35,
+10
+],
+"weak": false
+},
+"npc_dota_hero_razor": {
+"pos": [
+5,
+85,
+5,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_riki": {
+"pos": [
+55,
+10,
+20,
+15,
+10
+],
+"weak": false
+},
+"npc_dota_hero_rubick": {
+"pos": [
+0,
+35,
+20,
+40,
+45
+],
+"weak": true
+},
+"npc_dota_hero_sand_king": {
+"pos": [
+5,
+35,
+65,
+25,
+0
+],
+"weak": false
+},
+"npc_dota_hero_shadow_demon": {
+"pos": [
+0,
+15,
+10,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_shadow_shaman": {
+"pos": [
+0,
+20,
+20,
+45,
+55
+],
+"weak": false
+},
+"npc_dota_hero_shredder": {
+"pos": [
+5,
+25,
+65,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_silencer": {
+"pos": [
+10,
+55,
+10,
+30,
+35
+],
+"weak": false
+},
+"npc_dota_hero_skeleton_king": {
+"pos": [
+50,
+5,
+45,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_skywrath_mage": {
+"pos": [
+0,
+45,
+10,
+65,
+20
+],
+"weak": false
+},
+"npc_dota_hero_slardar": {
+"pos": [
+35,
+5,
+55,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_slark": {
+"pos": [
+90,
+5,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_snapfire": {
+"pos": [
+20,
+35,
+30,
+60,
+15
+],
+"weak": false
+},
+"npc_dota_hero_sniper": {
+"pos": [
+70,
+65,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_spectre": {
+"pos": [
+70,
+5,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_spirit_breaker": {
+"pos": [
+0,
+5,
+20,
+20,
+15
+],
+"weak": false
+},
+"npc_dota_hero_storm_spirit": {
+"pos": [
+25,
+30,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_sven": {
+"pos": [
+60,
+5,
+35,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_techies": {
+"pos": [
+10,
+35,
+20,
+40,
+15
+],
+"weak": false
+},
+"npc_dota_hero_templar_assassin": {
+"pos": [
+5,
+90,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_terrorblade": {
+"pos": [
+90,
+5,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_tidehunter": {
+"pos": [
+25,
+25,
+45,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_tinker": {
+"pos": [
+5,
+15,
+5,
+20,
+0
+],
+"weak": true
+},
+"npc_dota_hero_tiny": {
+"pos": [
+5,
+25,
+65,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_treant": {
+"pos": [
+0,
+5,
+10,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_troll_warlord": {
+"pos": [
+90,
+5,
+25,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_tusk": {
+"pos": [
+0,
+20,
+35,
+40,
+15
+],
+"weak": true
+},
+"npc_dota_hero_undying": {
+"pos": [
+0,
+5,
+30,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_ursa": {
+"pos": [
+50,
+25,
+25,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_vengefulspirit": {
+"pos": [
+0,
+5,
+10,
+30,
+55
+],
+"weak": false
+},
+"npc_dota_hero_venomancer": {
+"pos": [
+35,
+55,
+45,
+35,
+30
+],
+"weak": false
+},
+"npc_dota_hero_viper": {
+"pos": [
+45,
+65,
+45,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_visage": {
+"pos": [
+5,
+15,
+25,
+5,
+0
+],
+"weak": true
+},
+"npc_dota_hero_void_spirit": {
+"pos": [
+15,
+30,
+15,
+0,
+0
+],
+"weak": true
+},
+"npc_dota_hero_warlock": {
+"pos": [
+0,
+35,
+0,
+70,
+70
+],
+"weak": false
+},
+"npc_dota_hero_weaver": {
+"pos": [
+35,
+15,
+10,
+45,
+15
+],
+"weak": false
+},
+"npc_dota_hero_windrunner": {
+"pos": [
+5,
+45,
+45,
+5,
+0
+],
+"weak": false
+},
+"npc_dota_hero_winter_wyvern": {
+"pos": [
+0,
+35,
+10,
+20,
+25
+],
+"weak": false
+},
+"npc_dota_hero_wisp": {
+"pos": [
+0,
+5,
+10,
+25,
+20
+],
+"weak": true
+},
+"npc_dota_hero_witch_doctor": {
+"pos": [
+0,
+5,
+10,
+35,
+55
+],
+"weak": false
+},
+"npc_dota_hero_zuus": {
+"pos": [
+25,
+60,
+15,
+40,
+20
+],
+"weak": false
+},
+"npc_dota_hero_kez": {
+"pos": [
+50,
+40,
+5,
+0,
+0
+],
+"weak": false
+},
+"npc_dota_hero_largo": {
+"pos": [
+0,
+5,
+0,
+40,
+40
+],
+"weak": false
+}
+}

@@ -26,6 +26,16 @@ PRESENCE = None
 LAST_PING = time.time()
 STARTED = time.time()
 BRAND = "not tried"
+DOTA = None
+
+
+def dota():
+    """The Dota 2 ladder, made on first use (its own save file, dota.db)."""
+    global DOTA
+    if DOTA is None:
+        from .dota.ladder import DotaLadder
+        DOTA = DotaLadder()
+    return DOTA
 
 
 def log(*a):
@@ -46,6 +56,13 @@ def update_presence():
         if not L.settings().get("discord", True):
             if PRESENCE.last is not None:
                 PRESENCE.clear()
+            return
+        D = DOTA
+        if D and D.current and D.current["phase"] in ("launching", "playing"):
+            dp = D.profile_view()
+            mine = [b for b in D.current["team"]]
+            PRESENCE.set("Dota 2 · " + (dp.get("medal_name") or "Uncalibrated"), "With " + ", ".join(b["name"] for b in mine[:2]) + " and co.",
+                         None, None, start=D.current.get("launched"))
             return
         pv = L.player_view()
         rank = pv.get("league_name") if pv.get("ranked") else (f"Placements {pv['placements_total'] - pv['placements_left']}/{pv['placements_total']}" if pv.get("onboarded") else "")
@@ -218,6 +235,18 @@ class Handler(BaseHTTPRequestHandler):
             return dict(maps=L.maps_view())
         if name == "browsers":
             return dict(installed=[n for n, _ in winutil.browser_paths("auto")])
+        if name == "dota":
+            D = dota()
+            with D.lock:
+                D.poll()
+                return D.view()
+        if name == "dota_match":
+            out = dota().match(int(q.get("id", 0)))
+            if not out:
+                raise ValueError("Match not found.")
+            return out
+        if name == "dota_matches":
+            return dict(matches=dota().matches(int(q.get("limit", 50))))
         if name == "meta":
             return dict(regions=REGION_NAMES, leagues=LEAGUE_NAMES, maps=[dict(key=m, name=MAP_NAMES[m]) for m in MAPS], styles=STYLE_NAMES,
                         version=VERSION)
@@ -237,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
             L.save_settings(b)
             return L.state()
         if name == "queue":
+            if DOTA and DOTA.current and DOTA.current["phase"] in ("launching", "playing"):
+                raise ValueError("Finish your Dota 2 game first.")
             return dict(current=L.find_match(b.get("mode", "ranked"), b.get("race"), b.get("opts") or {}))
         if name == "launch":
             return dict(current=L.launch())
@@ -302,6 +333,25 @@ class Handler(BaseHTTPRequestHandler):
             return dict(event=L.start_event(b.get("kind")))
         if name == "event_leave":
             return dict(event=L.leave_event())
+        if name == "dota_onboard":
+            return dota().onboard(b.get("name") or L.player().get("name"), b.get("start"))
+        if name == "dota_role":
+            return dota().set_role(b.get("role"))
+        if name == "dota_find":
+            c = L.current
+            if c and c["phase"] in ("found", "launching", "playing"):
+                raise ValueError("Finish your StarCraft II game first.")
+            dota().find_match()
+            return dota().view()
+        if name == "dota_launch":
+            dota().launch()
+            return dota().view()
+        if name == "dota_cancel":
+            dota().cancel()
+            return dota().view()
+        if name == "dota_dismiss":
+            dota().dismiss()
+            return dota().view()
         if name == "quit":
             threading.Thread(target=shutdown, daemon=True).start()
             return dict(ok=True)
