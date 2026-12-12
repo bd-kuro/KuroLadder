@@ -1089,6 +1089,7 @@ async function pageDota() {
   clearTimeout(pageDota.t);
   const v = await api("dota"); const p = v.profile; const c = v.current;
   if (!v.dota.found) { $("#page").innerHTML = `<div class="panel"><h2>Dota 2 isn't installed</h2><p class="muted">Install Dota 2 through Steam (it's free), launch it once, then come back here.</p></div>`; return; }
+  if (v.dota.reader && v.dota.reader.startsWith("missing")) { $("#page").innerHTML = `<div class="panel"><h2>The replay reader didn't load</h2><p class="muted">Results can't be read without it, so Dota games are off for now. Details: ${esc(v.dota.reader)}</p></div>`; return; }
   if (!p.onboarded) {
     $("#page").innerHTML = `<div class="panel red cut" style="max-width:620px"><h2>Set up your Dota 2 ladder</h2>
       <p class="muted">A separate ladder from StarCraft II: medals from Herald to Immortal, ${5} placement games, and named bot teammates and opponents. Everything stays on this PC.</p>

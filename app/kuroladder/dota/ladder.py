@@ -100,6 +100,15 @@ class DotaLadder:
         self.gsi = None
         self.dota_root = None
         self._poller = None
+        self.reader_status = "checking"
+        threading.Thread(target=self._check_reader, daemon=True).start()
+
+    def _check_reader(self):
+        try:
+            import gem  # noqa: F401  (the replay reader; loading it once also makes the first result faster)
+            self.reader_status = "ok"
+        except Exception as e:
+            self.reader_status = "missing: %s" % e
 
     # ------------------------------------------------------------------ storage
     def kv(self, k, default=None):
@@ -164,7 +173,7 @@ class DotaLadder:
         if not root:
             return dict(found=False)
         p = setup.paths(root)
-        return dict(found=True, path=root, script=setup.installed_version(p), script_wanted=SCRIPT_VERSION,
+        return dict(found=True, path=root, script=setup.installed_version(p), script_wanted=SCRIPT_VERSION, reader=self.reader_status,
                     replays=os.path.isdir(os.path.join(p["game"], "replays")))
 
     # ------------------------------------------------------------------ matchmaking
